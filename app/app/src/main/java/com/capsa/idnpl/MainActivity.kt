@@ -306,7 +306,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "IDN Capsa P+L · v1.0 (Portrait + Landscape)"
+            text = "IDN Capsa P+L · v1.1 (Portrait + Landscape)"
             setTextColor(Color.WHITE)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
@@ -1382,8 +1382,6 @@ object LocalCardReader {
             val res = try {
                 if (maxCards <= 13 && rotated.width > rotated.height) {
                     scanHorizontalCardStripWithRects(rotated, maxCards)
-                } else if (maxCards <= 13 && rotated.height > rotated.width) {
-                    scanPortraitTwoRowCardsWithRects(rotated, maxCards)
                 } else {
                     StripScanResult(emptyList(), emptyMap(), rotated.width, rotated.height)
                 }
@@ -2297,7 +2295,7 @@ object LocalCardReader {
             }
         }
 
-        if (cardSlices.size < 10) return emptyRes
+        if (cardSlices.size < (if (minCardsReturn <= 5) minCardsReturn else 10)) return emptyRes
 
         // 3. Extract isolated top-left rank glyph + clipped suit for every card slice
         val slots = mutableListOf<StripSlotMeta?>()
@@ -2555,7 +2553,7 @@ object LocalCardReader {
         }
 
         val validCount = slots.count { it != null }
-        if (validCount < 9) {
+        if (validCount < minCardsReturn) {
             slots.forEach { it?.rankBmp?.recycle() }
             return emptyRes
         }
