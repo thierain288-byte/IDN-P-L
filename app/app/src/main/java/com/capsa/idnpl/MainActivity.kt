@@ -52,6 +52,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.webkit.CookieManager
@@ -202,7 +203,7 @@ class MainActivity : AppCompatActivity() {
             val modeLabel = if (tableMode == "seri") "ANTI-BUST" else "LAWAN"
             val autoLabel = if (autoSusun && CapsaAutoTapService.isReady()) "Auto-Susun ON" else "Panel Saja"
             val enemyLabel = if (autoEnemyDetect) "Musuh Auto ON" else "Musuh Manual"
-            tvStatus.text = "Aktif v1.2 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel · $enemyLabel). Buka IDNPoker!"
+            tvStatus.text = "Aktif v1.4 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel · $enemyLabel). Buka IDNPoker!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -312,7 +313,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "IDN Capsa P+L · v1.2 (Auto Musuh + Anti-Bust)"
+            text = "IDN Capsa P+L · v1.4 (Auto Musuh + Spesial NATURAL)"
             setTextColor(Color.WHITE)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
@@ -3495,6 +3496,8 @@ class ScreenScanService : Service() {
     @Volatile private var autoEnemyDetectEnabled = true
     @Volatile private var lastEnemyDetectAt = 0L
     @Volatile private var lastAutoEnemySwitchAt = 0L
+    @Volatile private var lastNaturalTapAt = 0L
+    @Volatile private var naturalSeenStreak = 0
     @Volatile private var enemyPresentStreak = 0
     @Volatile private var enemyAbsentStreak = 0
     @Volatile private var lastDetectedOppCount = -1
@@ -3570,6 +3573,10 @@ class ScreenScanService : Service() {
     private var floatingCoinView: TextView? = null
     private var floatingCoinParams: WindowManager.LayoutParams? = null
     private var coinBgDrawable: GradientDrawable? = null
+    private var lastCoinText = ""
+    private var lastCoinBgHex = ""
+    private var lastCoinStrokeHex = ""
+    private var lastCoinArranging: Boolean? = null
     private var strategyPanelView: LinearLayout? = null
     private var strategyPanelParams: WindowManager.LayoutParams? = null
 
@@ -3716,11 +3723,11 @@ class ScreenScanService : Service() {
                 val wm = getSystemService(WINDOW_SERVICE) as WindowManager
                 windowManager = wm
                 val sizePx = dp(58)
-                val bg = GradientDrawable().apply {
+                val bg = (GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.parseColor("#D97706"))
                     setStroke(dp(2), Color.parseColor("#FEF3C7"))
-                }
+                }.mutate()) as GradientDrawable
                 coinBgDrawable = bg
 
                 val coin = TextView(this).apply {
@@ -3730,7 +3737,16 @@ class ScreenScanService : Service() {
                     setTypeface(null, Typeface.BOLD)
                     gravity = Gravity.CENTER
                     background = bg
-                    elevation = 14f
+                    elevation = 0f
+                    outlineProvider = ViewOutlineProvider.BACKGROUND
+                    clipToOutline = true
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    isClickable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        defaultFocusHighlightEnabled = false
+                    }
                 }
 
                 val params = WindowManager.LayoutParams(
@@ -3835,21 +3851,25 @@ class ScreenScanService : Service() {
         val hasInduk = latestStrategyJson?.optBoolean("hasInduk", false) == true
         val arranging = isAutoArranging.get()
         val applyUi = {
+            var nextText: String
+            var nextBg: String
+            var nextStroke: String
             when {
                 isPausedByUser -> {
-                    coin.text = "${slot.uppercase()}\nJEDA"
-                    bg.setColor(Color.parseColor("#475569"))
-                    bg.setStroke(dp(2), Color.parseColor("#CBD5E1"))
+                    nextText = "${slot.uppercase()}\nJEDA"
+                    nextBg = "#475569"
+                    nextStroke = "#CBD5E1"
                 }
                 arranging -> {
                     val holdSec = seriHoldRemainingSec
-                    coin.text = when {
+                    nextText = when {
                         tableMode == "seri" && holdSec >= 0 -> "${slot.uppercase()}\nT ${holdSec}d"
                         tableMode == "seri" -> "${slot.uppercase()}\nSERI.."
+                        holdSec >= 0 -> "${slot.uppercase()}\nT ${holdSec}d"
                         else -> "${slot.uppercase()}\nTAP.."
                     }
-                    bg.setColor(Color.parseColor(if (tableMode == "seri" && holdSec >= 0) "#4F46E5" else "#7C3AED"))
-                    bg.setStroke(dp(2), Color.parseColor(if (holdSec in 0..9) "#FDE047" else "#DDD6FE"))
+                    nextBg = if (holdSec >= 0) "#4F46E5" else "#7C3AED"
+                    nextStroke = if (holdSec in 0..9) "#FDE047" else "#DDD6FE"
                 }
                 tableMode == "seri" -> {
                     val line2 = when {
@@ -3857,58 +3877,87 @@ class ScreenScanService : Service() {
                         lastSeriHttpErr.isNotEmpty() -> "ERR"
                         autoSusunEnabled && !CapsaAutoTapService.isReady() -> "NO ACC"
                         lastSeriExactZero && cardCount >= 13 -> "SERI 0"
-                        cardCount >= 13 -> "SERI $lastSeriFullCount/3"
+                        cardCount >= 13 -> "AB $lastSeriFullCount/3"
                         cardCount > 0 -> "S $cardCount/13"
-                        else -> "SERI $lastSeriFullCount/3"
+                        else -> "AB $lastSeriFullCount/3"
                     }
-                    coin.text = "${slot.uppercase()}\n$line2"
-                    val coinBg = when {
+                    nextText = "${slot.uppercase()}\n$line2"
+                    nextBg = when {
                         lastSeriHttpCode in 300..399 || lastSeriHttpErr.isNotEmpty() -> "#B91C1C"
                         autoSusunEnabled && !CapsaAutoTapService.isReady() -> "#B45309"
                         else -> "#6D28D9"
                     }
-                    bg.setColor(Color.parseColor(coinBg))
-                    bg.setStroke(dp(2), Color.parseColor(if (lastSeriExactZero) "#6EE7B7" else "#DDD6FE"))
+                    nextStroke = if (lastSeriExactZero) "#6EE7B7" else "#DDD6FE"
                 }
                 pendingSync && cardCount >= 13 -> {
-                    coin.text = "${slot.uppercase()}\n13..."
-                    bg.setColor(Color.parseColor("#D97706"))
-                    bg.setStroke(dp(2), Color.parseColor("#FDE68A"))
+                    nextText = "${slot.uppercase()}\n13..."
+                    nextBg = "#D97706"
+                    nextStroke = "#FDE68A"
                 }
                 isKing && cardCount >= 13 && lastAutoSusunDone -> {
-                    coin.text = "RAJA\nOK"
-                    bg.setColor(Color.parseColor("#B45309"))
-                    bg.setStroke(dp(2), Color.parseColor("#FDE047"))
+                    nextText = "RAJA\nOK"
+                    nextBg = "#B45309"
+                    nextStroke = "#FDE047"
                 }
                 isKing && cardCount >= 13 -> {
-                    coin.text = "RAJA\n${slot.uppercase()}"
-                    bg.setColor(Color.parseColor("#B45309"))
-                    bg.setStroke(dp(2), Color.parseColor("#FDE047"))
+                    nextText = "RAJA\n${slot.uppercase()}"
+                    nextBg = "#B45309"
+                    nextStroke = "#FDE047"
                 }
                 hasInduk && cardCount >= 13 && lastAutoSusunDone -> {
-                    coin.text = "${slot.uppercase()}\nOK!"
-                    bg.setColor(Color.parseColor("#047857"))
-                    bg.setStroke(dp(2), Color.parseColor("#6EE7B7"))
+                    nextText = "${slot.uppercase()}\nOK!"
+                    nextBg = "#047857"
+                    nextStroke = "#6EE7B7"
                 }
                 hasInduk && cardCount >= 13 -> {
-                    coin.text = "${slot.uppercase()}\nSUSUN"
-                    bg.setColor(Color.parseColor("#047857"))
-                    bg.setStroke(dp(2), Color.parseColor("#6EE7B7"))
+                    nextText = "${slot.uppercase()}\nSUSUN"
+                    nextBg = "#047857"
+                    nextStroke = "#6EE7B7"
                 }
                 cardCount >= 13 -> {
-                    coin.text = "${slot.uppercase()}\n13/13"
-                    bg.setColor(Color.parseColor("#059669"))
-                    bg.setStroke(dp(2), Color.parseColor("#A7F3D0"))
+                    nextText = "${slot.uppercase()}\n13/13"
+                    nextBg = "#059669"
+                    nextStroke = "#A7F3D0"
                 }
                 cardCount > 0 -> {
-                    coin.text = "${slot.uppercase()}\n$cardCount/13"
-                    bg.setColor(Color.parseColor("#0284C7"))
-                    bg.setStroke(dp(2), Color.parseColor("#BAE6FD"))
+                    nextText = "${slot.uppercase()}\n$cardCount/13"
+                    nextBg = "#0284C7"
+                    nextStroke = "#BAE6FD"
                 }
                 else -> {
-                    coin.text = "${slot.uppercase()}\n0/13"
-                    bg.setColor(Color.parseColor("#D97706"))
-                    bg.setStroke(dp(2), Color.parseColor("#FEF3C7"))
+                    nextText = "${slot.uppercase()}\n0/13"
+                    nextBg = "#D97706"
+                    nextStroke = "#FEF3C7"
+                }
+            }
+            if (nextText != lastCoinText) {
+                coin.text = nextText
+                lastCoinText = nextText
+            }
+            if (nextBg != lastCoinBgHex) {
+                bg.setColor(Color.parseColor(nextBg))
+                lastCoinBgHex = nextBg
+            }
+            if (nextStroke != lastCoinStrokeHex) {
+                bg.setStroke(dp(2), Color.parseColor(nextStroke))
+                lastCoinStrokeHex = nextStroke
+            }
+            if (lastCoinArranging != arranging) {
+                lastCoinArranging = arranging
+                coin.alpha = if (arranging) 0.45f else 1f
+                val lp = floatingCoinParams
+                val wm = windowManager
+                if (lp != null && wm != null) {
+                    val baseFlags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                    lp.flags = if (arranging) {
+                        baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    } else {
+                        baseFlags
+                    }
+                    try {
+                        wm.updateViewLayout(coin, lp)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -3925,6 +3974,10 @@ class ScreenScanService : Service() {
         floatingCoinView = null
         floatingCoinParams = null
         coinBgDrawable = null
+        lastCoinText = ""
+        lastCoinBgHex = ""
+        lastCoinStrokeHex = ""
+        lastCoinArranging = null
         if (coin != null && wm != null) {
             try {
                 wm.removeView(coin)
@@ -4177,7 +4230,7 @@ class ScreenScanService : Service() {
                 }
                 container.addView(TextView(this).apply {
                     val enemyInfo = if (autoEnemyDetectEnabled && lastEnemyDetectLabel.isNotEmpty()) " · $lastEnemyDetectLabel" else ""
-                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.2$enemyInfo"
+                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.4$enemyInfo"
                     text = if (lastAutoSusunStatus.isNotEmpty()) "$base\n$lastAutoSusunStatus" else base
                     setTextColor(Color.parseColor(if (diagAcc == "OFF!" || diagHttp != "OK") "#FDE68A" else "#94A3B8"))
                     textSize = 10f
@@ -4774,7 +4827,7 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("IDN P+L v1.2 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
+            .setContentTitle("IDN P+L v1.4 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke ANTI-BUST", toggleModeIntent)
@@ -4950,6 +5003,209 @@ class ScreenScanService : Service() {
 
     // Checks whether bottom[0] (x=0.345..0.415, y=0.52..0.70) has received a white card face
     // Calibrated: empty = 0.000, filled = 0.395
+    // Detects the bright gold/amber NATURAL special-hand button in IDNPoker Landscape
+    // Calibrated on real 1280x576 No Broadway screenshot:
+    // resetFrac=0.728, feltFrac=0.000, goldHits=490, amberHits=558, darkAbove=1.000, center=(0.743, 0.594)
+    private fun findIdnNaturalButtonCenter(bmp: Bitmap): Pair<Float, Float>? {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= h || w < 360 || h < 200) return null
+
+        // 1. Verify arranging modal is open (grey Reset button visible)
+        var rg = 0
+        var rt = 0
+        val rx0 = (w * 0.50f).toInt().coerceIn(0, w - 1)
+        val rx1 = (w * 0.66f).toInt().coerceIn(rx0, w - 1)
+        val ry0 = (h * 0.03f).toInt().coerceIn(0, h - 1)
+        val ry1 = (h * 0.14f).toInt().coerceIn(ry0, h - 1)
+        var y = ry0
+        while (y <= ry1) {
+            var x = rx0
+            while (x <= rx1) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                rt += 1
+                if (r >= 85 && g >= 85 && b >= 85 && (maxOf(r, g, b) - minOf(r, g, b)) <= 28) rg += 1
+                x += 3
+            }
+            y += 3
+        }
+        if (rt == 0 || (rg.toFloat() / rt.toFloat()) < 0.35f) return null
+
+        // 2. Ensure NOT on bright live showdown table felt
+        var ft = 0
+        var fn = 0
+        val fBoxes = arrayOf(
+            floatArrayOf(0.34f, 0.25f, 0.43f, 0.42f),
+            floatArrayOf(0.57f, 0.25f, 0.66f, 0.42f)
+        )
+        for (fb in fBoxes) {
+            val fx0 = (w * fb[0]).toInt().coerceIn(0, w - 1)
+            val fx1 = (w * fb[2]).toInt().coerceIn(fx0, w - 1)
+            val fy0 = (h * fb[1]).toInt().coerceIn(0, h - 1)
+            val fy1 = (h * fb[3]).toInt().coerceIn(fy0, h - 1)
+            var fy = fy0
+            while (fy <= fy1) {
+                var fx = fx0
+                while (fx <= fx1) {
+                    val p = bmp.getPixel(fx, fy)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    fn += 1
+                    if (g >= 95 && b >= 75 && g > r + 25 && b > r + 15) ft += 1
+                    fx += 6
+                }
+                fy += 6
+            }
+        }
+        if (fn > 0 && (ft.toFloat() / fn.toFloat()) > 0.15f) return null
+
+        // 3. Locate upper bright gold bar of the NATURAL button
+        val gx0 = (w * 0.66f).toInt().coerceIn(0, w - 1)
+        val gx1 = (w * 0.85f).toInt().coerceIn(gx0, w - 1)
+        val gy0 = (h * 0.50f).toInt().coerceIn(0, h - 1)
+        val gy1 = (h * 0.66f).toInt().coerceIn(gy0, h - 1)
+        var gHits = 0
+        var gMinX = w
+        var gMaxX = 0
+        var gMinY = h
+        var gMaxY = 0
+        var gy = gy0
+        while (gy <= gy1) {
+            var gx = gx0
+            while (gx <= gx1) {
+                val p = bmp.getPixel(gx, gy)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (r >= 185 && g >= 150 && b <= 110 && (r - b) >= 80 && (g - b) >= 55) {
+                    gHits += 1
+                    if (gx < gMinX) gMinX = gx
+                    if (gx > gMaxX) gMaxX = gx
+                    if (gy < gMinY) gMinY = gy
+                    if (gy > gMaxY) gMaxY = gy
+                }
+                gx += 2
+            }
+            gy += 2
+        }
+        val scale = (w.toFloat() / 1280f) * (h.toFloat() / 576f)
+        val minGoldHits = (180f * scale).toInt().coerceAtLeast(80)
+        if (gHits < minGoldHits || gMaxX <= gMinX || gMaxY < gMinY) return null
+
+        // 4. Verify darker amber lower half directly beneath gold bar
+        var aHits = 0
+        var aMaxY = gMaxY
+        val ay0 = gMaxY
+        val ay1 = (gMaxY + (h * 0.085f).toInt()).coerceAtMost(h - 1)
+        var ay = ay0
+        while (ay <= ay1) {
+            var ax = gMinX
+            while (ax <= gMaxX) {
+                val p = bmp.getPixel(ax, ay)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (r >= 100 && g >= 80 && b <= 80 && (r - b) >= 40 && (g - b) >= 30) {
+                    aHits += 1
+                    if (ay > aMaxY) aMaxY = ay
+                }
+                ax += 2
+            }
+            ay += 2
+        }
+        val minAmberHits = (140f * scale).toInt().coerceAtLeast(60)
+        if (aHits < minAmberHits) return null
+
+        // 5. Verify dark separation gap directly above button & sane button dimensions
+        var dk = 0
+        var dkt = 0
+        val dy0 = (gMinY - (h * 0.040f).toInt()).coerceAtLeast(0)
+        val dy1 = (gMinY - (h * 0.008f).toInt()).coerceAtLeast(dy0)
+        var dy = dy0
+        while (dy <= dy1) {
+            var dx = gMinX
+            while (dx <= gMaxX) {
+                val p = bmp.getPixel(dx, dy)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                dkt += 1
+                if (maxOf(r, g, b) < 75) dk += 1
+                dx += 4
+            }
+            dy += 2
+        }
+        if (dkt == 0 || (dk.toFloat() / dkt.toFloat()) < 0.60f) return null
+
+        val bw = (gMaxX - gMinX).toFloat() / w.toFloat()
+        val bh = (aMaxY - gMinY).toFloat() / h.toFloat()
+        if (bw < 0.055f || bw > 0.145f || bh < 0.045f || bh > 0.130f) return null
+
+        return ((gMinX + gMaxX) * 0.5f) to ((gMinY + aMaxY) * 0.5f)
+    }
+
+    private fun maybeDetectAndTapNatural(bmp: Bitmap): Boolean {
+        if (slot == "induk" || isPausedByUser || !autoSusunEnabled || !CapsaAutoTapService.isReady()) {
+            naturalSeenStreak = 0
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (isAutoArranging.get() || now - lastNaturalTapAt < 3500L) return false
+        val pt = findIdnNaturalButtonCenter(bmp)
+        if (pt == null) {
+            naturalSeenStreak = 0
+            return false
+        }
+        naturalSeenStreak += 1
+        if (naturalSeenStreak < 2) return true
+        naturalSeenStreak = 0
+        if (!isAutoArranging.compareAndSet(false, true)) return false
+        lastNaturalTapAt = now
+        val expectedGen = roundGeneration.get()
+        val srcW = bmp.width.coerceAtLeast(1)
+        val srcH = bmp.height.coerceAtLeast(1)
+        val (nx, ny) = toScreenTapPoint(pt.first.toInt(), pt.second.toInt(), srcW, srcH)
+        autoSusunExecutor.execute {
+            try {
+                mainHandler.post { removeStrategyPanelImmediate() }
+                updateFloatingCoin(lastCardsCount)
+                showTapDot(nx, ny, "#FACC15")
+                CapsaAutoTapService.tap(nx, ny, durationMs = 120L)
+                Thread.sleep(450L)
+                if (roundGeneration.get() == expectedGen && !isPausedByUser && CapsaAutoTapService.isReady()) {
+                    val chk = acquireFrameOrCached(useCacheIfEmpty = false)
+                    if (chk != null) {
+                        val again = findIdnNaturalButtonCenter(chk)
+                        val cw = chk.width.coerceAtLeast(1)
+                        val ch = chk.height.coerceAtLeast(1)
+                        chk.recycle()
+                        if (again != null) {
+                            val (rx, ry) = toScreenTapPoint(again.first.toInt(), again.second.toInt(), cw, ch)
+                            showTapDot(rx, ry, "#FACC15")
+                            CapsaAutoTapService.tap(rx, ry, durationMs = 120L)
+                        }
+                    }
+                }
+                lastAutoSusunDone = true
+                lastAutoSusunKey = "natural:$expectedGen"
+                lastArrangedSeriHandKey = "natural:$expectedGen"
+                lastAutoSusunStatus = "Kartu Spesial! Tombol NATURAL ditekan"
+                mainHandler.post {
+                    updateStatus("Kartu Spesial terdeteksi → Tombol NATURAL ditekan otomatis!")
+                }
+            } catch (_: Exception) {
+            } finally {
+                isAutoArranging.set(false)
+                updateFloatingCoin(lastCardsCount)
+            }
+        }
+        return true
+    }
+
     private fun isIdnFirstSlotFilled(bmp: Bitmap): Boolean {
         val w = bmp.width
         val h = bmp.height
@@ -5221,6 +5477,37 @@ class ScreenScanService : Service() {
             if (liveBmp != null) {
                 liveBmpW = liveBmp.width.coerceAtLeast(1)
                 liveBmpH = liveBmp.height.coerceAtLeast(1)
+                val natPt = findIdnNaturalButtonCenter(liveBmp)
+                if (natPt != null) {
+                    val (nx, ny) = toScreenTapPoint(natPt.first.toInt(), natPt.second.toInt(), liveBmpW, liveBmpH)
+                    liveBmp.recycle()
+                    lastNaturalTapAt = System.currentTimeMillis()
+                    mainHandler.post { removeStrategyPanelImmediate() }
+                    showTapDot(nx, ny, "#FACC15")
+                    CapsaAutoTapService.tap(nx, ny, durationMs = 120L)
+                    Thread.sleep(450L)
+                    if (roundGeneration.get() == expectedGen && !isPausedByUser && CapsaAutoTapService.isReady()) {
+                        val chk = acquireFrameOrCached(useCacheIfEmpty = false)
+                        if (chk != null) {
+                            val again = findIdnNaturalButtonCenter(chk)
+                            val cw = chk.width.coerceAtLeast(1)
+                            val ch = chk.height.coerceAtLeast(1)
+                            chk.recycle()
+                            if (again != null) {
+                                val (rx, ry) = toScreenTapPoint(again.first.toInt(), again.second.toInt(), cw, ch)
+                                showTapDot(rx, ry, "#FACC15")
+                                CapsaAutoTapService.tap(rx, ry, durationMs = 120L)
+                            }
+                        }
+                    }
+                    lastAutoSusunKey = autoKey
+                    lastAutoSusunDone = true
+                    lastAutoSusunStatus = "Kartu Spesial! Tombol NATURAL ditekan"
+                    mainHandler.post {
+                        updateStatus("Kartu Spesial terdeteksi → Tombol NATURAL ditekan otomatis!")
+                    }
+                    return true
+                }
                 try {
                     val (liveRes, usedDeg) = LocalCardReader.recognizeStripWithRectsRotationHint(
                         liveBmp,
@@ -5848,10 +6135,26 @@ class ScreenScanService : Service() {
         } catch (_: Exception) {}
     }
 
+    private fun pollEnemyDetectFromCached() {
+        if (!autoEnemyDetectEnabled || slot == "induk" || isPausedByUser || isAutoArranging.get()) return
+        val now = System.currentTimeMillis()
+        if (now - lastEnemyDetectAt < 350L) return
+        val copy = synchronized(captureLock) {
+            val c = cachedScreenBmp
+            if (c != null && !c.isRecycled) c.copy(Bitmap.Config.ARGB_8888, false) else null
+        } ?: return
+        try {
+            maybeRunAutoEnemyDetect(copy)
+            maybeDetectAndTapNatural(copy)
+        } finally {
+            copy.recycle()
+        }
+    }
+
     private fun maybeRunAutoEnemyDetect(bmp: Bitmap) {
         if (!autoEnemyDetectEnabled || slot == "induk") return
         val now = System.currentTimeMillis()
-        if (now - lastEnemyDetectAt < 650L) return
+        if (now - lastEnemyDetectAt < 350L) return
         lastEnemyDetectAt = now
 
         val res = LocalCardReader.detectIdnEnemyPresence(bmp)
@@ -5869,7 +6172,7 @@ class ScreenScanService : Service() {
             enemyPresentStreak += 1
             enemyAbsentStreak = 0
             val alreadyLawanKeliling = (tableMode == "lawan" && currentStrategyMode == "keliling")
-            if (!alreadyLawanKeliling && enemyPresentStreak >= 2 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 5000L) {
+            if (!alreadyLawanKeliling && enemyPresentStreak >= 2 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 2500L) {
                 lastAutoEnemySwitchAt = now
                 enemyPresentStreak = 0
                 tableMode = "lawan"
@@ -5894,6 +6197,7 @@ class ScreenScanService : Service() {
                         put("type", "room:setAutoSend")
                         put("autoSend", true)
                     })
+                    fetchAndShowStrategy(openPanel = lastCardsCount >= 13, onlyIfInduk = true)
                 }
                 mainHandler.post {
                     updateStatus("Musuh masuk (3/3 kursi) → LAWAN + RAJA KELILING + Auto-Kirim ON")
@@ -5903,7 +6207,7 @@ class ScreenScanService : Service() {
             enemyAbsentStreak += 1
             enemyPresentStreak = 0
             val alreadyAntiBust = (tableMode == "seri")
-            if (!alreadyAntiBust && enemyAbsentStreak >= 4 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 6000L) {
+            if (!alreadyAntiBust && enemyAbsentStreak >= 3 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 3000L) {
                 lastAutoEnemySwitchAt = now
                 enemyAbsentStreak = 0
                 tableMode = "seri"
@@ -6011,7 +6315,7 @@ class ScreenScanService : Service() {
                         val msg = if (nextM == "lawan") {
                             "Mode SERI DIMATIKAN oleh HP lain → semua ikut LAWAN"
                         } else {
-                            "Mode SERI DIAKTIFKAN oleh HP lain → semua ikut 0-0-0"
+                            "Mode ANTI-BUST DIAKTIFKAN oleh HP lain → semua ikut ANTI-BUST"
                         }
                         updateStatus(msg)
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -6180,13 +6484,18 @@ class ScreenScanService : Service() {
                     val minGap = if (scanEngine == "local") 160L else 3800L
                     if (!isPausedByUser && !isScanning.get() && !isAutoArranging.get() && System.currentTimeMillis() - lastScanAt >= minGap) {
                         checkFrameChange()
+                    } else if (!isPausedByUser && !isAutoArranging.get()) {
+                        pollEnemyDetectFromCached()
                     }
                     mainHandler.postDelayed(this, stepMs)
                 } else {
                     if (!isScanning.get() && !isAutoArranging.get()) {
                         refreshCachedScreenFrame()
                     }
-                    mainHandler.postDelayed(this, 350L)
+                    if (!isPausedByUser && !isAutoArranging.get()) {
+                        pollEnemyDetectFromCached()
+                    }
+                    mainHandler.postDelayed(this, 300L)
                 }
             }
         }
@@ -6265,7 +6574,11 @@ class ScreenScanService : Service() {
             }
         } else {
             null
-        } ?: return
+        }
+        if (bmp == null) {
+            pollEnemyDetectFromCached()
+            return
+        }
 
         val thumb = Bitmap.createScaledBitmap(bmp, 32, 18, false)
         val pixels = IntArray(32 * 18)
@@ -6273,6 +6586,10 @@ class ScreenScanService : Service() {
         thumb.recycle()
 
         maybeRunAutoEnemyDetect(bmp)
+        if (maybeDetectAndTapNatural(bmp)) {
+            bmp.recycle()
+            return
+        }
 
         val hasCards = if (bmp.height > bmp.width) LocalCardReader.isIdnPortraitArrangeDialogVisible(bmp) else LocalCardReader.hasWhiteCardAreaInThumb(pixels)
         val prev = prevThumb
@@ -6305,6 +6622,7 @@ class ScreenScanService : Service() {
                 lastAutoSusunKey = ""
                 lastAutoSusunDone = false
                 lastAutoSusunStatus = ""
+                naturalSeenStreak = 0
                 lastArrangedSeriHandKey = ""
                 seriFailCount = 0
                 seriWaitFor3StartedAt = 0L
