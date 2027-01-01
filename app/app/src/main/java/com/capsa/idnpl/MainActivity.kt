@@ -203,7 +203,7 @@ class MainActivity : AppCompatActivity() {
             val modeLabel = if (tableMode == "seri") "ANTI-BUST" else "LAWAN"
             val autoLabel = if (autoSusun && CapsaAutoTapService.isReady()) "Auto-Susun ON" else "Panel Saja"
             val enemyLabel = if (autoEnemyDetect) "Musuh Auto ON" else "Musuh Manual"
-            tvStatus.text = "Aktif v1.5 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel · $enemyLabel). Buka IDNPoker!"
+            tvStatus.text = "Aktif v1.6 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel · $enemyLabel). Buka IDNPoker!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -313,7 +313,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "IDN Capsa P+L · v1.5 (Fix 0/13 + Musuh + NATURAL)"
+            text = "IDN Capsa P+L · v1.6 (Fix Auto-Susun 0/13 + Cepat Muncul)"
             setTextColor(Color.WHITE)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
@@ -3574,6 +3574,8 @@ class ScreenScanService : Service() {
     @Volatile private var lastAutoSusunKey = ""
     @Volatile private var lastAutoSusunDone = false
     @Volatile private var lastAutoSusunStatus = ""
+    @Volatile private var autoSusunFailCount = 0
+    @Volatile private var lastAutoSusunFailAt = 0L
     @Volatile private var lastSeriPollAt = 0L
     @Volatile private var lastSeriResyncAt = 0L
     @Volatile private var lastSeriFullCount = 0
@@ -4264,7 +4266,7 @@ class ScreenScanService : Service() {
                 }
                 container.addView(TextView(this).apply {
                     val enemyInfo = if (autoEnemyDetectEnabled && lastEnemyDetectLabel.isNotEmpty()) " · $lastEnemyDetectLabel" else ""
-                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.5$enemyInfo"
+                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.6$enemyInfo"
                     text = if (lastAutoSusunStatus.isNotEmpty()) "$base\n$lastAutoSusunStatus" else base
                     setTextColor(Color.parseColor(if (diagAcc == "OFF!" || diagHttp != "OK") "#FDE68A" else "#94A3B8"))
                     textSize = 10f
@@ -4804,7 +4806,11 @@ class ScreenScanService : Service() {
                     lastAutoSusunDone = false
                     autoSusunExecutor.execute {
                         val arrangedOk = runAutoSusunSequence(bArr, mArr, tArr, autoKey, manualTrigger = false)
-                        if (!arrangedOk && openPanel && !lastAutoSusunDone && lastAutoSusunStatus.isNotEmpty() && !lastAutoSusunStatus.startsWith("Sudah disusun")) {
+                        if (!arrangedOk && openPanel && !lastAutoSusunDone &&
+                            lastAutoSusunStatus.isNotEmpty() &&
+                            !lastAutoSusunStatus.startsWith("Sudah disusun") &&
+                            (userRequestedPanel || autoSusunFailCount >= 5 || !lastAutoSusunStatus.startsWith("Dilewati:"))
+                        ) {
                             showStrategyPanel(obj)
                         }
                     }
@@ -4862,7 +4868,7 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("IDN P+L v1.5 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
+            .setContentTitle("IDN P+L v1.6 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke ANTI-BUST", toggleModeIntent)
@@ -5510,11 +5516,27 @@ class ScreenScanService : Service() {
             if (roundGeneration.get() != expectedGen || isPausedByUser) return false
 
             syncDisplayRotationSize()
-            // Always hide the floating strategy panel BEFORE capturing so it NEVER blocks the bottom 13-card strip!
+            // Always hide the floating strategy panel SYNCHRONOUSLY BEFORE capturing so it NEVER blocks the bottom 13-card strip!
             val hadPanelOpen = (strategyPanelView != null)
             if (hadPanelOpen) {
-                mainHandler.post { removeStrategyPanelImmediate() }
-                Thread.sleep(230L)
+                val hideLatch = CountDownLatch(1)
+                mainHandler.post {
+                    try {
+                        removeStrategyPanelImmediate()
+                    } finally {
+                        hideLatch.countDown()
+                    }
+                }
+                try {
+                    hideLatch.await(400L, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {}
+                Thread.sleep(300L)
+            }
+            val handKeySorted = (bottom + middle + top).sorted().joinToString(",")
+            val cachedPts = if (lastScannedPtsHandKey == handKeySorted) {
+                lastScannedCardScreenPts
+            } else {
+                emptyMap()
             }
             val liveScreenPts = HashMap<String, Pair<Float, Float>>(13)
             val liveBmpPts = HashMap<String, Pair<Float, Float>>(13)
@@ -5522,12 +5544,16 @@ class ScreenScanService : Service() {
             var liveBmpW = 1
             var liveBmpH = 1
             var sawArrangeModal = false
+            var lastCheckSlotFilled = false
+            var lastCheckKonfReady = false
+            var lastCheckCachedWhiteHits = 0
 
-            for (attempt in 0..1) {
+            for (attempt in 0..3) {
                 if (roundGeneration.get() != expectedGen || isPausedByUser) return false
-                val liveBmp = acquireFrameOrCached(useCacheIfEmpty = (!hadPanelOpen && attempt == 0))
+                val allowCache = (!hadPanelOpen && attempt == 0) || (!hadPanelOpen && attempt == 3)
+                val liveBmp = acquireFrameOrCached(useCacheIfEmpty = allowCache)
                 if (liveBmp == null) {
-                    if (attempt == 0) Thread.sleep(200L)
+                    if (attempt < 3) Thread.sleep(220L)
                     continue
                 }
                 liveBmpW = liveBmp.width.coerceAtLeast(1)
@@ -5558,6 +5584,8 @@ class ScreenScanService : Service() {
                     }
                     lastAutoSusunKey = autoKey
                     lastAutoSusunDone = true
+                    autoSusunFailCount = 0
+                    lastAutoSusunFailAt = 0L
                     lastAutoSusunStatus = "Kartu Spesial! Tombol NATURAL ditekan"
                     mainHandler.post {
                         updateStatus("Kartu Spesial terdeteksi → Tombol NATURAL ditekan otomatis!")
@@ -5567,12 +5595,25 @@ class ScreenScanService : Service() {
                 liveScreenPts.clear()
                 liveBmpPts.clear()
                 try {
+                    lastCheckSlotFilled = isIdnFirstSlotFilled(liveBmp)
+                    lastCheckKonfReady = (findIdnKonfirmasiButtonCenter(liveBmp) != null)
+                    var whiteHits = 0
+                    if (cachedPts.size == 13 && realDisplayW > 0 && realDisplayH > 0) {
+                        for ((_, sp) in cachedPts) {
+                            val bx = sp.first * (liveBmpW.toFloat() / realDisplayW.toFloat())
+                            val by = sp.second * (liveBmpH.toFloat() / realDisplayH.toFloat())
+                            if (cardWhiteFracNear(liveBmp, bx, by) >= 0.25f) {
+                                whiteHits += 1
+                            }
+                        }
+                    }
+                    lastCheckCachedWhiteHits = whiteHits
                     val (liveRes, usedDeg) = LocalCardReader.recognizeStripWithRectsRotationHint(
                         liveBmp,
                         platform,
                         13,
                         preferredRotationDeg,
-                        allowFallbackRotations = !rotationLocked
+                        allowFallbackRotations = (!rotationLocked || attempt >= 1)
                     )
                     liveStripCount = liveRes.cards.size
                     if (liveRes.cards.size >= 9) {
@@ -5593,15 +5634,38 @@ class ScreenScanService : Service() {
                     liveBmp.recycle()
                 }
                 if (liveStripCount >= 10) break
-                if (attempt == 0) Thread.sleep(220L)
+                // If we already have all 13 exact card coords for this exact hand & verified live white cards on the arrange screen, stop waiting early!
+                if (attempt >= 1 && cachedPts.size == 13 && sawArrangeModal && !lastCheckSlotFilled && (!lastCheckKonfReady || lastCheckCachedWhiteHits >= 8) && lastCheckCachedWhiteHits >= 4) {
+                    break
+                }
+                if (attempt < 3) Thread.sleep(200L)
             }
 
-            if (liveStripCount < 10) {
+            val canUseVerifiedCachedPts = (
+                liveStripCount < 10 &&
+                cachedPts.size == 13 &&
+                (sawArrangeModal || !manualTrigger) &&
+                !lastCheckSlotFilled &&
+                (!lastCheckKonfReady || lastCheckCachedWhiteHits >= 8) &&
+                lastCheckCachedWhiteHits >= 4
+            )
+
+            if (liveStripCount < 10 && !canUseVerifiedCachedPts) {
                 if (!manualTrigger && liveStripCount == 0 && (lastAutoSusunDone || !sawArrangeModal)) {
                     if (lastAutoSusunStatus.isEmpty() || lastAutoSusunStatus.startsWith("Dilewati:")) {
                         lastAutoSusunStatus = "Sudah disusun / menunggu ronde baru"
                     }
+                    if (!lastAutoSusunDone) {
+                        lastAutoSusunKey = ""
+                        autoSusunFailCount += 1
+                        lastAutoSusunFailAt = System.currentTimeMillis()
+                    }
                     return false
+                }
+                if (!manualTrigger) {
+                    lastAutoSusunKey = ""
+                    autoSusunFailCount += 1
+                    lastAutoSusunFailAt = System.currentTimeMillis()
                 }
                 lastAutoSusunStatus = if (manualTrigger) {
                     "Pastikan 13 kartu masih di strip bawah (tekan Reset di meja dulu)"
@@ -5617,11 +5681,6 @@ class ScreenScanService : Service() {
                 return false
             }
 
-            val cachedPts = if (lastScannedPtsHandKey == (bottom + middle + top).sorted().joinToString(",")) {
-                lastScannedCardScreenPts
-            } else {
-                emptyMap()
-            }
             val tapOrder = bottom + middle + top
             val resolvedPts = ArrayList<Pair<Float, Float>>(13)
             val missingCodes = ArrayList<String>()
@@ -5635,6 +5694,11 @@ class ScreenScanService : Service() {
             }
 
             if (resolvedPts.size != 13) {
+                if (!manualTrigger) {
+                    lastAutoSusunKey = ""
+                    autoSusunFailCount += 1
+                    lastAutoSusunFailAt = System.currentTimeMillis()
+                }
                 lastAutoSusunStatus = "Koordinat kurang (${resolvedPts.size}/13 · kurang ${missingCodes.joinToString(",")})"
                 mainHandler.post {
                     updateStatus(lastAutoSusunStatus)
@@ -5647,12 +5711,17 @@ class ScreenScanService : Service() {
 
             // Hide floating panel so nothing obstructs bottom strip or 13-slot board while tapping
             mainHandler.post { removeStrategyPanelImmediate() }
-            Thread.sleep(90L)
+            Thread.sleep(80L)
 
             val isLandscape = realDisplayW > realDisplayH
             val tapDurMs = if (isLandscape) 125L else 115L
             val delayMs = susunTapDelayMs.coerceIn(if (isLandscape) 235L else 210L, 600L)
-            val firstBmpPt = liveBmpPts[tapOrder[0]]
+            val firstBmpPt = liveBmpPts[tapOrder[0]] ?: cachedPts[tapOrder[0]]?.let { sp ->
+                if (realDisplayW > 0 && realDisplayH > 0) {
+                    (sp.first * liveBmpW.toFloat() / realDisplayW.toFloat()) to
+                        (sp.second * liveBmpH.toFloat() / realDisplayH.toFloat())
+                } else null
+            }
             val label = if (isSeriPlan) "ANTI-BUST" else "LAWAN"
 
             for (idx in resolvedPts.indices) {
@@ -5728,6 +5797,8 @@ class ScreenScanService : Service() {
 
             lastAutoSusunKey = autoKey
             lastAutoSusunDone = true
+            autoSusunFailCount = 0
+            lastAutoSusunFailAt = 0L
 
             // BOTH ANTI-BUST and LAWAN modes (IDN P+L v1.2): hold active GREEN Konfirmasi until IDNPoker 45s stopwatch reaches the custom target configured on HP Induk!
             // Re-reads targetKonfSecP1/P2/P3 live every tick so changing seconds on HP Induk takes effect immediately.
@@ -5983,6 +6054,8 @@ class ScreenScanService : Service() {
                             latestStrategyJson = null
                             lastAutoSusunKey = ""
                             lastAutoSusunDone = false
+                            autoSusunFailCount = 0
+                            lastAutoSusunFailAt = 0L
                             lastAutoSusunStatus = ""
                             lastArrangedSeriHandKey = ""
                             seriFailCount = 0
@@ -6021,7 +6094,16 @@ class ScreenScanService : Service() {
                         } else if (iSeq > 0 && (iSeq != lastKnownIndukSeq || (lastCardsCount >= 13 && sRev.isNotEmpty() && sRev != lastKnownStrategyRev))) {
                             lastKnownIndukSeq = iSeq
                             lastKnownStrategyRev = sRev
+                            autoSusunFailCount = 0
+                            lastAutoSusunFailAt = 0L
                             fetchAndShowStrategy(openPanel = !lastAutoSusunDone, onlyIfInduk = true)
+                        } else if (iSeq > 0 && tableMode == "lawan" && lastCardsCount >= 13 &&
+                            autoSusunEnabled && CapsaAutoTapService.isReady() && !isPausedByUser &&
+                            !lastAutoSusunDone && !isAutoArranging.get() &&
+                            autoSusunFailCount in 1..4 &&
+                            System.currentTimeMillis() - lastAutoSusunFailAt >= 750L
+                        ) {
+                            fetchAndShowStrategy(openPanel = false, onlyIfInduk = true)
                         } else if (iSeq == 0 && lastKnownIndukSeq > 0) {
                             lastKnownIndukSeq = 0
                             lastKnownStrategyRev = sRev
@@ -6029,6 +6111,8 @@ class ScreenScanService : Service() {
                             latestStrategyJson = null
                             lastAutoSusunKey = ""
                             lastAutoSusunDone = false
+                            autoSusunFailCount = 0
+                            lastAutoSusunFailAt = 0L
                             lastAutoSusunStatus = ""
                             updateFloatingCoin(lastCardsCount)
                             mainHandler.post { removeStrategyPanelImmediate() }
@@ -6747,6 +6831,8 @@ class ScreenScanService : Service() {
                                 lastArrangedSeriHandKey = ""
                                 lastAutoSusunKey = ""
                                 lastAutoSusunDone = false
+                                autoSusunFailCount = 0
+                                lastAutoSusunFailAt = 0L
                                 lastAutoSusunStatus = ""
                                 seriFailCount = 0
                                 seriWaitFor3StartedAt = 0L
