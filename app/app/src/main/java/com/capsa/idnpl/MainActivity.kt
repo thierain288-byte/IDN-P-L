@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rbModeLawan: RadioButton
     private lateinit var rbModeSeri: RadioButton
     private lateinit var cbAutoSusun: CheckBox
+    private lateinit var cbAutoEnemyDetect: CheckBox
     private lateinit var tvAuthBadge: TextView
     private lateinit var tvAccBadge: TextView
     private lateinit var tvStatus: TextView
@@ -177,8 +178,9 @@ class MainActivity : AppCompatActivity() {
             val triggerMode = selectedTriggerMode()
             val tableMode = selectedTableMode()
             val autoSusun = cbAutoSusun.isChecked
+            val autoEnemyDetect = cbAutoEnemyDetect.isChecked
 
-            savePrefs(room, slot, platform, serverUrl, engine, triggerMode, tableMode, autoSusun)
+            savePrefs(room, slot, platform, serverUrl, engine, triggerMode, tableMode, autoSusun, autoEnemyDetect)
 
             val svcIntent = Intent(this, ScreenScanService::class.java).apply {
                 action = ScreenScanService.ACTION_START
@@ -192,13 +194,15 @@ class MainActivity : AppCompatActivity() {
                 putExtra(ScreenScanService.EXTRA_TRIGGER_MODE, triggerMode)
                 putExtra(ScreenScanService.EXTRA_TABLE_MODE, tableMode)
                 putExtra(ScreenScanService.EXTRA_AUTO_SUSUN, autoSusun)
+                putExtra(ScreenScanService.EXTRA_AUTO_ENEMY_DETECT, autoEnemyDetect)
             }
             ContextCompat.startForegroundService(this, svcIntent)
             val engineLabel = if (engine == "local") "Lokal Cepat" else "AI Server"
             val trigLabel = if (triggerMode == "display") "Tekan DISPLAY Induk" else "Otomatis"
-            val modeLabel = if (tableMode == "seri") "MODE SERI 0-0-0" else "LAWAN"
+            val modeLabel = if (tableMode == "seri") "ANTI-BUST" else "LAWAN"
             val autoLabel = if (autoSusun && CapsaAutoTapService.isReady()) "Auto-Susun ON" else "Panel Saja"
-            tvStatus.text = "Aktif ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel). Buka IDNPoker / PKV!"
+            val enemyLabel = if (autoEnemyDetect) "Musuh Auto ON" else "Musuh Manual"
+            tvStatus.text = "Aktif v1.2 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel · $enemyLabel). Buka IDNPoker!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -251,7 +255,8 @@ class MainActivity : AppCompatActivity() {
         engine: String,
         triggerMode: String,
         tableMode: String,
-        autoSusun: Boolean
+        autoSusun: Boolean,
+        autoEnemyDetect: Boolean
     ) {
         getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit()
             .putString("room", room)
@@ -262,6 +267,7 @@ class MainActivity : AppCompatActivity() {
             .putString("triggerMode", triggerMode)
             .putString("tableMode", tableMode)
             .putBoolean("autoSusun", autoSusun)
+            .putBoolean("autoEnemyDetect", autoEnemyDetect)
             .apply()
     }
 
@@ -306,7 +312,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "IDN Capsa P+L · v1.1 (Portrait + Landscape)"
+            text = "IDN Capsa P+L · v1.2 (Auto Musuh + Anti-Bust)"
             setTextColor(Color.WHITE)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
@@ -380,13 +386,13 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("Mode Meja (IDNPoker):"))
         rbModeLawan = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "LAWAN (Normal · Berhenti sblm Konfirmasi)"
+            text = "LAWAN (Raja Keliling · Auto Konfirmasi sesuai timer)"
             setTextColor(Color.WHITE)
         }
         rbModeSeri = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "SERI (Tim 0-0-0 · Auto Konfirmasi saat waktu mepet)"
-            setTextColor(Color.parseColor("#C4B5FD"))
+            text = "ANTI-BUST (Tim Tanpa Lawan · Auto Konfirmasi sesuai timer)"
+            setTextColor(Color.parseColor("#5EEAD4"))
             setTypeface(null, Typeface.BOLD)
         }
         rgTableMode = RadioGroup(this).apply {
@@ -397,7 +403,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(rgTableMode)
 
         cbAutoSusun = CheckBox(this).apply {
-            text = "Auto-Susun 13 Kartu (Mode SERI ikut tahan & tekan Konfirmasi)"
+            text = "Auto-Susun 13 Kartu + Auto Konfirmasi sesuai Timer Induk"
             setTextColor(Color.parseColor("#34D399"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
@@ -407,6 +413,18 @@ class MainActivity : AppCompatActivity() {
             layoutParams = lp
         }
         root.addView(cbAutoSusun)
+
+        cbAutoEnemyDetect = CheckBox(this).apply {
+            text = "Deteksi Musuh Otomatis (Ada=Raja Keliling · Kosong=ANTI-BUST)"
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            isChecked = true
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = dp(4)
+            layoutParams = lp
+        }
+        root.addView(cbAutoEnemyDetect)
 
         root.addView(label("URL Server Sinkron (Sudah otomatis, tidak perlu diubah):"))
         etServerUrl = EditText(this).apply {
@@ -533,6 +551,7 @@ class MainActivity : AppCompatActivity() {
             else -> rgTableMode.check(rbModeLawan.id)
         }
         cbAutoSusun.isChecked = prefs.getBoolean("autoSusun", true)
+        cbAutoEnemyDetect.isChecked = prefs.getBoolean("autoEnemyDetect", true)
         activeEngineMode = selectedEngine()
 
         rgEngine.setOnCheckedChangeListener { _, _ ->
@@ -563,7 +582,8 @@ class MainActivity : AppCompatActivity() {
             val triggerMode = selectedTriggerMode()
             val tableMode = selectedTableMode()
             val autoSusun = cbAutoSusun.isChecked
-            savePrefs(room, role, platform, serverUrl, engine, triggerMode, tableMode, autoSusun)
+            val autoEnemyDetect = cbAutoEnemyDetect.isChecked
+            savePrefs(room, role, platform, serverUrl, engine, triggerMode, tableMode, autoSusun, autoEnemyDetect)
 
             if (role == "induk") {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -1126,6 +1146,117 @@ object LocalCardReader {
         val cx: Int,
         val cy: Int
     )
+
+    data class EnemyDetectResult(
+        val isTableValid: Boolean,
+        val occupiedCount: Int,
+        val detail: String
+    ) {
+        val enemyPresent: Boolean?
+            get() = when {
+                !isTableValid || occupiedCount < 2 -> null
+                occupiedCount >= 3 -> true
+                else -> false
+            }
+    }
+
+    private data class IdnSeat(val tag: String, val box: FloatArray)
+
+    private fun idnBoxMetrics(
+        bmp: Bitmap,
+        x0: Float,
+        y0: Float,
+        x1: Float,
+        y1: Float
+    ): Pair<Float, Float> {
+        val w = bmp.width
+        val h = bmp.height
+        val ix0 = (w * x0).toInt().coerceIn(0, w - 1)
+        val ix1 = (w * x1).toInt().coerceIn(ix0 + 1, w)
+        val iy0 = (h * y0).toInt().coerceIn(0, h - 1)
+        val iy1 = (h * y1).toInt().coerceIn(iy0 + 1, h)
+        val stepX = max(1, (ix1 - ix0) / 24)
+        val stepY = max(1, (iy1 - iy0) / 20)
+        var total = 0
+        var white = 0
+        var teal = 0
+        var y = iy0
+        while (y < iy1) {
+            var x = ix0
+            while (x < ix1) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                total += 1
+                val mx = max(r, max(g, b))
+                val mn = min(r, min(g, b))
+                if (r >= 185 && g >= 185 && b >= 185 && (mx - mn) <= 40) white += 1
+                if (g >= 95 && b >= 75 && g > r + 25 && b > r + 15) teal += 1
+                x += stepX
+            }
+            y += stepY
+        }
+        if (total == 0) return 0f to 0f
+        val tf = total.toFloat()
+        return (white / tf) to (teal / tf)
+    }
+
+    // Calibrated directly from 8 live IDNPoker screenshots (4 Landscape 1600x720 + 4 Portrait 576x1280/720x1600):
+    // - Dimmed arranging modal gives feltOk=0 -> cleanly skipped.
+    // - Empty seats show clean teal felt (white=0.00..0.02).
+    // - Occupied showdown seats show bright white 13-card stack (white=0.26..0.41).
+    fun detectIdnEnemyPresence(bmp: Bitmap): EnemyDetectResult {
+        val w = bmp.width
+        val h = bmp.height
+        if (min(w, h) < 160) return EnemyDetectResult(false, 0, "small")
+        val isLandscape = w > h
+
+        val feltBoxes = if (isLandscape) {
+            listOf(
+                floatArrayOf(0.34f, 0.25f, 0.43f, 0.42f),
+                floatArrayOf(0.57f, 0.25f, 0.66f, 0.42f)
+            )
+        } else {
+            listOf(
+                floatArrayOf(0.10f, 0.64f, 0.30f, 0.72f),
+                floatArrayOf(0.70f, 0.64f, 0.90f, 0.72f),
+                floatArrayOf(0.15f, 0.26f, 0.28f, 0.36f),
+                floatArrayOf(0.72f, 0.26f, 0.85f, 0.36f)
+            )
+        }
+        var feltOk = 0
+        for (fb in feltBoxes) {
+            val (_, tealFrac) = idnBoxMetrics(bmp, fb[0], fb[1], fb[2], fb[3])
+            if (tealFrac >= 0.45f) feltOk += 1
+        }
+        val minFelt = if (isLandscape) 1 else 2
+        if (feltOk < minFelt) return EnemyDetectResult(false, 0, "non-table")
+
+        val seats = if (isLandscape) {
+            listOf(
+                IdnSeat("L", floatArrayOf(0.15f, 0.27f, 0.31f, 0.56f)),
+                IdnSeat("T", floatArrayOf(0.43f, 0.14f, 0.57f, 0.41f)),
+                IdnSeat("R", floatArrayOf(0.68f, 0.27f, 0.84f, 0.56f))
+            )
+        } else {
+            listOf(
+                IdnSeat("L", floatArrayOf(0.14f, 0.40f, 0.42f, 0.54f)),
+                IdnSeat("T", floatArrayOf(0.40f, 0.24f, 0.66f, 0.39f)),
+                IdnSeat("R", floatArrayOf(0.58f, 0.40f, 0.86f, 0.54f))
+            )
+        }
+        var occ = 0
+        val parts = ArrayList<String>(3)
+        for (s in seats) {
+            val (whiteFrac, _) = idnBoxMetrics(bmp, s.box[0], s.box[1], s.box[2], s.box[3])
+            val filled = whiteFrac >= 0.14f
+            if (filled) occ += 1
+            parts.add("${s.tag}:${if (filled) "1" else "0"}")
+        }
+        val prefix = if (isLandscape) "L" else "P"
+        return EnemyDetectResult(true, occ, "$prefix ${parts.joinToString(",")}")
+    }
 
     fun warmUp() {
         try {
@@ -3340,6 +3471,7 @@ class ScreenScanService : Service() {
         const val EXTRA_TRIGGER_MODE = "trigger_mode"
         const val EXTRA_TABLE_MODE = "table_mode"
         const val EXTRA_AUTO_SUSUN = "auto_susun"
+        const val EXTRA_AUTO_ENEMY_DETECT = "auto_enemy_detect"
         const val EXTRA_STATUS_MSG = "status_msg"
 
         private const val CHANNEL_ID = "capsa_screen_scan"
@@ -3360,6 +3492,13 @@ class ScreenScanService : Service() {
     @Volatile private var triggerMode = "display"
     @Volatile private var tableMode = "lawan"
     @Volatile private var autoSusunEnabled = true
+    @Volatile private var autoEnemyDetectEnabled = true
+    @Volatile private var lastEnemyDetectAt = 0L
+    @Volatile private var lastAutoEnemySwitchAt = 0L
+    @Volatile private var enemyPresentStreak = 0
+    @Volatile private var enemyAbsentStreak = 0
+    @Volatile private var lastDetectedOppCount = -1
+    @Volatile private var lastEnemyDetectLabel = ""
     @Volatile private var susunTapDelayMs = 220L
 
     private var capWidth = 720
@@ -3480,6 +3619,12 @@ class ScreenScanService : Service() {
             ACTION_TOGGLE_MODE -> {
                 val nextMode = if (tableMode == "seri") "lawan" else "seri"
                 tableMode = nextMode
+                if (autoEnemyDetectEnabled) {
+                    autoEnemyDetectEnabled = false
+                    enemyPresentStreak = 0
+                    enemyAbsentStreak = 0
+                    getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit().putBoolean("autoEnemyDetect", false).apply()
+                }
                 lastLocalModeChangeAt = System.currentTimeMillis()
                 lastArrangedSeriHandKey = ""
                 lastAutoSusunKey = ""
@@ -3501,7 +3646,7 @@ class ScreenScanService : Service() {
                     }
                 }
                 mainHandler.post {
-                    updateStatus(if (nextMode == "seri") "IDN Mode SERI AKTIF (sinkron semua HP)" else "Mode SERI DIMATIKAN — semua HP ikut LAWAN!")
+                    updateStatus(if (nextMode == "seri") "IDN ANTI-BUST AKTIF (manual)" else "Mode LAWAN AKTIF (manual)")
                 }
                 return START_STICKY
             }
@@ -3514,6 +3659,10 @@ class ScreenScanService : Service() {
                 triggerMode = intent.getStringExtra(EXTRA_TRIGGER_MODE) ?: "display"
                 tableMode = intent.getStringExtra(EXTRA_TABLE_MODE) ?: prefs.getString("tableMode", "lawan") ?: "lawan"
                 autoSusunEnabled = intent.getBooleanExtra(EXTRA_AUTO_SUSUN, prefs.getBoolean("autoSusun", true))
+                autoEnemyDetectEnabled = intent.getBooleanExtra(EXTRA_AUTO_ENEMY_DETECT, prefs.getBoolean("autoEnemyDetect", true))
+                enemyPresentStreak = 0
+                enemyAbsentStreak = 0
+                lastEnemyDetectAt = 0L
                 susunTapDelayMs = prefs.getLong("susunTapDelayMs", 220L).coerceIn(110L, 600L)
                 val incomingUrl = (intent.getStringExtra(EXTRA_SERVER_URL) ?: "").trim().trimEnd('/')
                 baseUrl = if (incomingUrl.isEmpty() || incomingUrl.contains("ais-dev-") || incomingUrl.contains("ais-pre-")) {
@@ -3936,7 +4085,7 @@ class ScreenScanService : Service() {
                     setPadding(0, 0, 0, dp(6))
                 }
                 modeBar.addView(TextView(this).apply {
-                    text = if (tableMode == "seri") "MATIKAN SERI → SEMUA LAWAN" else "AKTIFKAN SERI → SEMUA 0-0-0"
+                    text = if (tableMode == "seri") "MATIKAN ANTI-BUST → LAWAN" else "AKTIFKAN ANTI-BUST"
                     setTextColor(Color.WHITE)
                     textSize = 11f
                     setTypeface(null, Typeface.BOLD)
@@ -3944,12 +4093,18 @@ class ScreenScanService : Service() {
                     setPadding(dp(8), dp(7), dp(8), dp(7))
                     background = GradientDrawable().apply {
                         cornerRadius = dp(7).toFloat()
-                        setColor(Color.parseColor(if (tableMode == "seri") "#DC2626" else "#6D28D9"))
+                        setColor(Color.parseColor(if (tableMode == "seri") "#DC2626" else "#0F766E"))
                     }
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
                         val next = if (tableMode == "seri") "lawan" else "seri"
                         tableMode = next
+                        if (autoEnemyDetectEnabled) {
+                            autoEnemyDetectEnabled = false
+                            enemyPresentStreak = 0
+                            enemyAbsentStreak = 0
+                            getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit().putBoolean("autoEnemyDetect", false).apply()
+                        }
                         lastLocalModeChangeAt = System.currentTimeMillis()
                         lastArrangedSeriHandKey = ""
                         lastAutoSusunKey = ""
@@ -3973,7 +4128,7 @@ class ScreenScanService : Service() {
                         mainHandler.post {
                             Toast.makeText(
                                 this@ScreenScanService,
-                                if (next == "lawan") "Mode SERI DIMATIKAN — semua HP ikut LAWAN!" else "Mode SERI AKTIF — semua HP ikut 0-0-0!",
+                                if (next == "lawan") "Mode LAWAN aktif (manual)" else "Mode ANTI-BUST aktif (manual)",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -3981,6 +4136,38 @@ class ScreenScanService : Service() {
                     }
                 })
                 container.addView(modeBar)
+                val enemyRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 0, 0, dp(6))
+                }
+                val oppBadge = if (lastDetectedOppCount in 0..3) "$lastDetectedOppCount/3" else "-"
+                enemyRow.addView(TextView(this).apply {
+                    text = if (autoEnemyDetectEnabled) {
+                        "DETEKSI MUSUH: ON (Kursi $oppBadge)"
+                    } else {
+                        "DETEKSI MUSUH: OFF (Manual)"
+                    }
+                    setTextColor(Color.WHITE)
+                    textSize = 10.5f
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(5), dp(8), dp(5))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(7).toFloat()
+                        setColor(Color.parseColor(if (autoEnemyDetectEnabled) "#B45309" else "#334155"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    setOnClickListener {
+                        autoEnemyDetectEnabled = !autoEnemyDetectEnabled
+                        enemyPresentStreak = 0
+                        enemyAbsentStreak = 0
+                        lastEnemyDetectAt = 0L
+                        getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit().putBoolean("autoEnemyDetect", autoEnemyDetectEnabled).apply()
+                        updateStatus(if (autoEnemyDetectEnabled) "Deteksi Musuh Otomatis: AKTIF" else "Deteksi Musuh Otomatis: NONAKTIF (manual)")
+                        showStrategyPanel(data)
+                    }
+                })
+                container.addView(enemyRow)
                 val diagAcc = if (CapsaAutoTapService.isReady()) "ON" else "OFF!"
                 val diagHttp = when {
                     lastSeriHttpCode in 300..399 -> "HTTP$lastSeriHttpCode"
@@ -3989,7 +4176,8 @@ class ScreenScanService : Service() {
                     else -> "..."
                 }
                 container.addView(TextView(this).apply {
-                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · V3.10"
+                    val enemyInfo = if (autoEnemyDetectEnabled && lastEnemyDetectLabel.isNotEmpty()) " · $lastEnemyDetectLabel" else ""
+                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.2$enemyInfo"
                     text = if (lastAutoSusunStatus.isNotEmpty()) "$base\n$lastAutoSusunStatus" else base
                     setTextColor(Color.parseColor(if (diagAcc == "OFF!" || diagHttp != "OK") "#FDE68A" else "#94A3B8"))
                     textSize = 10f
@@ -4586,10 +4774,10 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Capsa V3.10 · $slot ($roomCode) · ${tableMode.uppercase()}")
+            .setContentTitle("IDN P+L v1.2 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
             .setContentText(text)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke SERI", toggleModeIntent)
+            .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke ANTI-BUST", toggleModeIntent)
             .addAction(android.R.drawable.ic_menu_view, "Panel", toggleStrategyIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .build()
@@ -5112,7 +5300,7 @@ class ScreenScanService : Service() {
             val tapDurMs = if (isLandscape) 125L else 115L
             val delayMs = susunTapDelayMs.coerceIn(if (isLandscape) 235L else 210L, 600L)
             val firstBmpPt = liveBmpPts[tapOrder[0]]
-            val label = if (isSeriPlan) "SERI" else "AUTO"
+            val label = if (isSeriPlan) "ANTI-BUST" else "LAWAN"
 
             for (idx in resolvedPts.indices) {
                 if (roundGeneration.get() != expectedGen || isPausedByUser || !CapsaAutoTapService.isReady()) {
@@ -5188,22 +5376,9 @@ class ScreenScanService : Service() {
             lastAutoSusunKey = autoKey
             lastAutoSusunDone = true
 
-            // LAWAN mode: keep original safe stop before Konfirmasi
-            if (!isSeriPlan) {
-                lastAutoSusunStatus = "Selesai susun 13 kartu (5 Bawah · 5 Tengah · 3 Atas) — cek & tekan Konfirmasi sendiri!"
-                mainHandler.post {
-                    updateStatus(lastAutoSusunStatus)
-                    Toast.makeText(
-                        this,
-                        "13 kartu tersusun! Cek dulu lalu tekan Konfirmasi sendiri.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                return true
-            }
-
-            // MODE SERI: hold GREEN Konfirmasi until IDNPoker 45s stopwatch reaches the custom target configured on HP Induk!
+            // BOTH ANTI-BUST and LAWAN modes (IDN P+L v1.2): hold active GREEN Konfirmasi until IDNPoker 45s stopwatch reaches the custom target configured on HP Induk!
             // Re-reads targetKonfSecP1/P2/P3 live every tick so changing seconds on HP Induk takes effect immediately.
+            val expectedTableMode = if (isSeriPlan) "seri" else "lawan"
             fun currentTargetSec(): Int = when (slot.lowercase()) {
                 "p1" -> targetKonfSecP1
                 "p2" -> targetKonfSecP2
@@ -5225,7 +5400,7 @@ class ScreenScanService : Service() {
             seriHoldRemainingSec = ((initFallbackMs - (nowStart - startRefMs)) / 1000L).toInt().coerceAtLeast(1)
             updateFloatingCoin(lastCardsCount)
 
-            while (roundGeneration.get() == expectedGen && !isPausedByUser && tableMode == "seri" && CapsaAutoTapService.isReady()) {
+            while (roundGeneration.get() == expectedGen && !isPausedByUser && tableMode == expectedTableMode && CapsaAutoTapService.isReady()) {
                 val targetSecLeft = currentTargetSec()
                 val fallbackElapsedMs = (45 - targetSecLeft).coerceIn(10, 42) * 1000L
                 val minHoldElapsedMs = (fallbackElapsedMs - 6000L).coerceAtLeast(6000L)
@@ -5309,11 +5484,11 @@ class ScreenScanService : Service() {
             }
 
             seriHoldRemainingSec = -1
-            if (tableMode != "seri") {
-                lastAutoSusunStatus = "Mode SERI dimatikan — Konfirmasi dibatalkan (manual)"
+            if (tableMode != expectedTableMode) {
+                lastAutoSusunStatus = "Mode berubah — Konfirmasi otomatis dibatalkan (cek manual)"
                 mainHandler.post {
                     updateStatus(lastAutoSusunStatus)
-                    Toast.makeText(this, "SERI OFF — tekan Konfirmasi manual!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Mode berubah — cek Konfirmasi manual!", Toast.LENGTH_SHORT).show()
                 }
                 return true
             }
@@ -5324,8 +5499,9 @@ class ScreenScanService : Service() {
                 val fw = chkBmp.width.coerceAtLeast(1)
                 val fh = chkBmp.height.coerceAtLeast(1)
                 val kc = findIdnKonfirmasiButtonCenter(chkBmp)
+                val leftovers = if (isLandscape) detectLeftoverIdnLandscapeCardCenters(chkBmp) else emptyList()
                 chkBmp.recycle()
-                if (kc != null) toScreenTapPoint(kc.first.toInt(), kc.second.toInt(), fw, fh) else null
+                if (kc != null && leftovers.isEmpty()) toScreenTapPoint(kc.first.toInt(), kc.second.toInt(), fw, fh) else null
             } else if (lastSeenKonf) {
                 if (isLandscape) (realDisplayW * 0.423f) to (realDisplayH * 0.090f) else (realDisplayW * 0.343f) to (realDisplayH * 0.300f)
             } else null
@@ -5586,6 +5762,9 @@ class ScreenScanService : Service() {
             val body = JSONObject().apply {
                 put("type", "mode:set")
                 put("mode", mode)
+                if (mode == "seri") {
+                    put("seriStyle", "antibust")
+                }
             }
             OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
             val code = conn.responseCode
@@ -5606,6 +5785,155 @@ class ScreenScanService : Service() {
             }
         } catch (e: Exception) {
             reportIdnSeriHttpIssue(0, e.message ?: "koneksi mode gagal")
+        }
+    }
+
+    private fun postIdnSeriStyle(style: String, activate: Boolean = false) {
+        try {
+            val conn = (URL("$baseUrl/api/idn/seri/$roomCode/action").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+                doOutput = true
+            }
+            val body = JSONObject().apply {
+                put("type", "style:set")
+                put("seriStyle", style)
+                put("activate", activate)
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+            val code = conn.responseCode
+            val respTxt = try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            } catch (_: Exception) { "" }
+            conn.disconnect()
+            if (code in 200..299) {
+                lastSeriHttpCode = code
+                lastSeriHttpErr = ""
+                try {
+                    val obj = JSONObject(respTxt)
+                    val seq = obj.optInt("modeSeq", -1)
+                    if (seq >= 0) lastKnownModeSeq = seq
+                } catch (_: Exception) {}
+            } else {
+                reportIdnSeriHttpIssue(code, "style:set ditolak")
+            }
+        } catch (e: Exception) {
+            reportIdnSeriHttpIssue(0, e.message ?: "koneksi style gagal")
+        }
+    }
+
+    private fun postRoomAction(payload: JSONObject) {
+        try {
+            val conn = (URL("$baseUrl/api/room/$roomCode/action").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                val cookie = CookieManager.getInstance().getCookie(baseUrl)
+                if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                instanceFollowRedirects = false
+                connectTimeout = 4500
+                readTimeout = 4500
+                doOutput = true
+            }
+            OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+            } catch (_: Exception) {}
+            conn.disconnect()
+        } catch (_: Exception) {}
+    }
+
+    private fun maybeRunAutoEnemyDetect(bmp: Bitmap) {
+        if (!autoEnemyDetectEnabled || slot == "induk") return
+        val now = System.currentTimeMillis()
+        if (now - lastEnemyDetectAt < 650L) return
+        lastEnemyDetectAt = now
+
+        val res = LocalCardReader.detectIdnEnemyPresence(bmp)
+        if (!res.isTableValid) return
+        lastDetectedOppCount = res.occupiedCount
+        lastEnemyDetectLabel = res.detail
+
+        val enemyPresent = res.enemyPresent ?: run {
+            enemyPresentStreak = 0
+            enemyAbsentStreak = 0
+            return
+        }
+
+        if (enemyPresent) {
+            enemyPresentStreak += 1
+            enemyAbsentStreak = 0
+            val alreadyLawanKeliling = (tableMode == "lawan" && currentStrategyMode == "keliling")
+            if (!alreadyLawanKeliling && enemyPresentStreak >= 2 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 5000L) {
+                lastAutoEnemySwitchAt = now
+                enemyPresentStreak = 0
+                tableMode = "lawan"
+                currentStrategyMode = "keliling"
+                lastLocalModeChangeAt = now
+                lastArrangedSeriHandKey = ""
+                lastAutoSusunKey = ""
+                seriFailCount = 0
+                lastSeriRetryAt = 0L
+                seriWaitFor3StartedAt = 0L
+                seriSyncStartedAt = 0L
+                seriHoldRemainingSec = -1
+                getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit().putString("tableMode", "lawan").apply()
+                updateFloatingCoin(lastCardsCount)
+                seriIoExecutor.execute {
+                    postIdnSeriMode("lawan")
+                    postRoomAction(JSONObject().apply {
+                        put("type", "room:setStrategyMode")
+                        put("mode", "keliling")
+                    })
+                    postRoomAction(JSONObject().apply {
+                        put("type", "room:setAutoSend")
+                        put("autoSend", true)
+                    })
+                }
+                mainHandler.post {
+                    updateStatus("Musuh masuk (3/3 kursi) → LAWAN + RAJA KELILING + Auto-Kirim ON")
+                }
+            }
+        } else {
+            enemyAbsentStreak += 1
+            enemyPresentStreak = 0
+            val alreadyAntiBust = (tableMode == "seri")
+            if (!alreadyAntiBust && enemyAbsentStreak >= 4 && !isAutoArranging.get() && now - lastAutoEnemySwitchAt >= 6000L) {
+                lastAutoEnemySwitchAt = now
+                enemyAbsentStreak = 0
+                tableMode = "seri"
+                lastLocalModeChangeAt = now
+                lastArrangedSeriHandKey = ""
+                lastAutoSusunKey = ""
+                seriFailCount = 0
+                lastSeriRetryAt = 0L
+                seriWaitFor3StartedAt = 0L
+                seriSyncStartedAt = 0L
+                seriHoldRemainingSec = -1
+                getSharedPreferences("idnpl_prefs", MODE_PRIVATE).edit().putString("tableMode", "seri").apply()
+                updateFloatingCoin(lastCardsCount)
+                seriIoExecutor.execute {
+                    postIdnSeriStyle("antibust", activate = true)
+                    postRoomAction(JSONObject().apply {
+                        put("type", "room:setAutoSend")
+                        put("autoSend", false)
+                    })
+                    postRoomAction(JSONObject().apply {
+                        put("type", "induk:clearSusunan")
+                    })
+                    if (lastSyncedFullCards.size == 13) {
+                        pushCardsToIdnSeriRoom(lastSyncedFullCards)
+                    }
+                }
+                mainHandler.post {
+                    updateStatus("Tidak ada musuh (2/3 kursi) → Otomatis ANTI-BUST + Auto-Kirim OFF")
+                }
+            }
         }
     }
 
@@ -5943,6 +6271,8 @@ class ScreenScanService : Service() {
         val pixels = IntArray(32 * 18)
         thumb.getPixels(pixels, 0, 32, 0, 0, 32, 18)
         thumb.recycle()
+
+        maybeRunAutoEnemyDetect(bmp)
 
         val hasCards = if (bmp.height > bmp.width) LocalCardReader.isIdnPortraitArrangeDialogVisible(bmp) else LocalCardReader.hasWhiteCardAreaInThumb(pixels)
         val prev = prevThumb
