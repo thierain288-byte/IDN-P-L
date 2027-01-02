@@ -199,7 +199,7 @@ class MainActivity : AppCompatActivity() {
             val trigLabel = if (triggerMode == "display") "Tekan DISPLAY Induk" else "Otomatis"
             val modeLabel = if (tableMode == "seri") "ANTI-BUST" else "LAWAN"
             val autoLabel = if (autoSusun && CapsaAutoTapService.isReady()) "Auto-Susun ON" else "Panel Saja"
-            tvStatus.text = "Aktif v1.9 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel). Buka IDNPoker!"
+            tvStatus.text = "Aktif v2.0 ($slot · $room · $modeLabel · $engineLabel · $trigLabel · $autoLabel). Buka IDNPoker!"
         } else {
             Toast.makeText(this, "Izin tangkap layar dibatalkan", Toast.LENGTH_SHORT).show()
         }
@@ -307,7 +307,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "IDN Capsa P+L · v1.9 (Anti-Salah & Anti-Kedip)"
+            text = "IDN Capsa P+L · v2.0 (Anti-Salah & Closed-Loop)"
             setTextColor(Color.WHITE)
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
@@ -1322,7 +1322,11 @@ object LocalCardReader {
         val cards: List<String>,
         val cardRects: Map<String, Rect>,
         val bmpW: Int,
-        val bmpH: Int
+        val bmpH: Int,
+        val stripY0: Int = -1,
+        val stripY1: Int = -1,
+        val estPitchPx: Float = 0f,
+        val estFullCardWPx: Float = 0f
     )
 
     private fun unrotateRect(r: Rect, rotW: Int, rotH: Int, deg: Int): Rect {
@@ -1339,7 +1343,16 @@ object LocalCardReader {
 
     private fun unrotateStripResult(res: StripScanResult, deg: Int, srcW: Int, srcH: Int): StripScanResult {
         if (((deg % 360) + 360) % 360 == 0 || res.cardRects.isEmpty()) {
-            return StripScanResult(res.cards, res.cardRects, srcW, srcH)
+            return StripScanResult(
+                res.cards,
+                res.cardRects,
+                srcW,
+                srcH,
+                res.stripY0,
+                res.stripY1,
+                res.estPitchPx,
+                res.estFullCardWPx
+            )
         }
         val mapped = LinkedHashMap<String, Rect>(res.cardRects.size)
         for ((code, rect) in res.cardRects) {
@@ -1637,10 +1650,53 @@ object LocalCardReader {
         val cw: Int
         val ch: Int
         if (w > h) {
-            x0 = (w * 0.783f).toInt().coerceIn(0, w - 1)
-            y0 = (h * 0.100f).toInt().coerceIn(0, h - 1)
-            cw = (w * 0.040f).toInt().coerceIn(16, w - x0)
-            ch = (h * 0.058f).toInt().coerceIn(16, h - y0)
+            var rx0 = (w * 0.783f).toInt().coerceIn(0, w - 1)
+            var ry0 = (h * 0.100f).toInt().coerceIn(0, h - 1)
+            var rcw = (w * 0.040f).toInt().coerceIn(16, w - rx0)
+            var rch = (h * 0.058f).toInt().coerceIn(16, h - ry0)
+            // Dynamically locate the gold circular stopwatch ring across 16:9..21:9 aspect ratios
+            val sx0 = (w * 0.76f).toInt().coerceIn(0, w - 1)
+            val sx1 = (w * 0.99f).toInt().coerceIn(sx0, w - 1)
+            val sy0 = (h * 0.06f).toInt().coerceIn(0, h - 1)
+            val sy1 = (h * 0.25f).toInt().coerceIn(sy0, h - 1)
+            var minGx = Int.MAX_VALUE
+            var maxGx = Int.MIN_VALUE
+            var minGy = Int.MAX_VALUE
+            var maxGy = Int.MIN_VALUE
+            var gHits = 0
+            var gy = sy0
+            while (gy <= sy1) {
+                var gx = sx0
+                while (gx <= sx1) {
+                    val p = bmp.getPixel(gx, gy)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    if (r >= 175 && g >= 120 && r - b >= 65) {
+                        if (gx < minGx) minGx = gx
+                        if (gx > maxGx) maxGx = gx
+                        if (gy < minGy) minGy = gy
+                        if (gy > maxGy) maxGy = gy
+                        gHits += 1
+                    }
+                    gx += 3
+                }
+                gy += 3
+            }
+            if (gHits >= 18) {
+                val gwRing = maxGx - minGx + 1
+                val ghRing = maxGy - minGy + 1
+                if (gwRing in (w * 0.025f).toInt()..(w * 0.095f).toInt() && ghRing in (h * 0.045f).toInt()..(h * 0.18f).toInt()) {
+                    rx0 = (minGx + (gwRing * 0.17f).toInt()).coerceIn(0, w - 16)
+                    ry0 = (minGy + (ghRing * 0.17f).toInt()).coerceIn(0, h - 16)
+                    rcw = (gwRing * 0.66f).toInt().coerceIn(16, w - rx0)
+                    rch = (ghRing * 0.66f).toInt().coerceIn(16, h - ry0)
+                }
+            }
+            x0 = rx0
+            y0 = ry0
+            cw = rcw
+            ch = rch
         } else {
             val hdrY = findIdnPortraitDialogHeaderY(bmp) ?: (h * 0.256f).toInt()
             x0 = (w * 0.055f).toInt().coerceIn(0, w - 1)
@@ -2887,17 +2943,32 @@ object LocalCardReader {
 
         val rectMap = LinkedHashMap<String, Rect>()
         val finalList = ArrayList<String>(13)
+        val usedSlices = ArrayList<IntRange>(13)
         for (i in finalBySlot.indices) {
             val code = finalBySlot[i] ?: continue
             if (finalList.size >= maxCards) break
             finalList.add(code)
             val sl = cardSlices[i]
+            usedSlices.add(sl)
             val cardTopAbs = (stripY0 + slotTopOffsets[i]).coerceIn(0, sh - 1)
             val cardBotAbs = stripY1.coerceIn(cardTopAbs + 4, sh)
             rectMap[code] = Rect(sl.first, cardTopAbs, sl.last, cardBotAbs)
         }
         if (finalList.size < minCardsReturn) return emptyRes
-        return StripScanResult(finalList, rectMap, sw, sh)
+        val computedFullW = if (usedSlices.isNotEmpty()) {
+            val lastW = (usedSlices.last().last - usedSlices.last().first + 1).toFloat()
+            max(lastW, estCardW).coerceIn(stripH * 0.50f, stripH * 0.94f)
+        } else {
+            estCardW.coerceIn(stripH * 0.50f, stripH * 0.94f)
+        }
+        val computedPitch = if (usedSlices.size >= 2) {
+            val firstCx = (usedSlices.first().first + usedSlices.first().last) * 0.5f
+            val lastCx = (usedSlices.last().first + usedSlices.last().last) * 0.5f
+            ((lastCx - firstCx) / (usedSlices.size - 1).coerceAtLeast(1)).coerceAtLeast(estCardW * 0.55f)
+        } else {
+            computedFullW
+        }
+        return StripScanResult(finalList, rectMap, sw, sh, stripY0, stripY1, computedPitch, computedFullW)
     }
 
     private fun extractTokensFromText(text: Text): List<Pair<String, Rect>> {
@@ -4177,7 +4248,7 @@ class ScreenScanService : Service() {
                     else -> "..."
                 }
                 container.addView(TextView(this).apply {
-                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v1.9"
+                    val base = "Tim: $lastSeriFullCount/3 · Akses: $diagAcc · Strip: $lastStripReadCount/13 · $diagHttp · v2.0"
                     text = if (lastAutoSusunStatus.isNotEmpty()) "$base\n$lastAutoSusunStatus" else base
                     setTextColor(Color.parseColor(if (diagAcc == "OFF!" || diagHttp != "OK") "#FDE68A" else "#94A3B8"))
                     textSize = 10f
@@ -4780,7 +4851,7 @@ class ScreenScanService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("IDN P+L v1.9 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
+            .setContentTitle("IDN P+L v2.0 · $slot ($roomCode) · ${if (tableMode == "seri") "ANTI-BUST" else "LAWAN"}")
             .setContentText(text)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_rotate, if (tableMode == "seri") "Ke LAWAN" else "Ke ANTI-BUST", toggleModeIntent)
@@ -4925,8 +4996,8 @@ class ScreenScanService : Service() {
                 (sumX.toFloat() / hits.toFloat()) to (sumY.toFloat() / hits.toFloat())
             } else null
         }
-        val x0 = (w * 0.33f).toInt().coerceIn(0, w - 1)
-        val x1 = (w * 0.51f).toInt().coerceIn(x0, w - 1)
+        val x0 = (w * 0.30f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.64f).toInt().coerceIn(x0, w - 1)
         val y0 = (h * 0.02f).toInt().coerceIn(0, h - 1)
         val y1 = (h * 0.18f).toInt().coerceIn(y0, h - 1)
         var sumX = 0L
@@ -4954,18 +5025,18 @@ class ScreenScanService : Service() {
         } else null
     }
 
-    // Checks whether bottom[0] (x=0.345..0.415, y=0.52..0.70) has received a white card face
-    // Calibrated: empty = 0.000, filled = 0.395
+    // Detects IDNPoker Landscape arrange dialog across 16:9..21:9 aspect ratios (Konfirmasi + Reset header bar)
     private fun isIdnLandscapeArrangeOpen(bmp: Bitmap): Boolean {
+        if (findIdnKonfirmasiButtonCenter(bmp) != null) return true
         val w = bmp.width
         val h = bmp.height
         if (w <= h || w < 360 || h < 200) return false
         var rg = 0
         var rt = 0
         val rx0 = (w * 0.50f).toInt().coerceIn(0, w - 1)
-        val rx1 = (w * 0.66f).toInt().coerceIn(rx0, w - 1)
+        val rx1 = (w * 0.78f).toInt().coerceIn(rx0, w - 1)
         val ry0 = (h * 0.03f).toInt().coerceIn(0, h - 1)
-        val ry1 = (h * 0.14f).toInt().coerceIn(ry0, h - 1)
+        val ry1 = (h * 0.15f).toInt().coerceIn(ry0, h - 1)
         var y = ry0
         while (y <= ry1) {
             var x = rx0
@@ -4980,7 +5051,7 @@ class ScreenScanService : Service() {
             }
             y += 3
         }
-        return rt > 0 && (rg.toFloat() / rt.toFloat()) >= 0.35f
+        return rt > 0 && (rg.toFloat() / rt.toFloat()) >= 0.24f
     }
 
     private fun isIdnFirstSlotFilled(bmp: Bitmap): Boolean {
@@ -5007,10 +5078,10 @@ class ScreenScanService : Service() {
             }
             return tot > 0 && (wc.toFloat() / tot.toFloat()) >= 0.22f
         }
-        val x0 = (w * 0.255f).toInt().coerceIn(0, w - 1)
-        val x1 = (w * 0.415f).toInt().coerceIn(x0, w - 1)
+        val x0 = (w * 0.31f).toInt().coerceIn(0, w - 1)
+        val x1 = (w * 0.515f).toInt().coerceIn(x0, w - 1)
         val y0 = (h * 0.52f).toInt().coerceIn(0, h - 1)
-        val y1 = (h * 0.70f).toInt().coerceIn(y0, h - 1)
+        val y1 = (h * 0.72f).toInt().coerceIn(y0, h - 1)
         var wc = 0
         var tot = 0
         var y = y0
@@ -5023,7 +5094,7 @@ class ScreenScanService : Service() {
             }
             y += 2
         }
-        return tot > 0 && (wc.toFloat() / tot.toFloat()) >= 0.12f
+        return tot > 0 && (wc.toFloat() / tot.toFloat()) >= 0.07f
     }
 
     private fun cardWhiteFracNear(bmp: Bitmap, bmpX: Float, bmpY: Float): Float {
@@ -5155,69 +5226,159 @@ class ScreenScanService : Service() {
         return out
     }
 
-    private fun detectLeftoverIdnLandscapeCardCenters(bmp: Bitmap): List<Pair<Float, Float>> {
+    private data class IdnLandscapeSliceScan(
+        val centers: List<Pair<Float, Float>>,
+        val totalActiveW: Float,
+        val runs: List<IntRange>,
+        val tapY: Float
+    )
+
+    private fun detectIdnLandscapeStripSlices(
+        bmp: Bitmap,
+        refY0: Int = -1,
+        refY1: Int = -1,
+        refPitch: Float = 0f,
+        refFullW: Float = 0f,
+        expectedCountHint: Int = -1
+    ): IdnLandscapeSliceScan {
         val w = bmp.width
         val h = bmp.height
-        if (w <= h || w < 360 || h < 200) return emptyList()
+        if (w <= h || w < 360 || h < 200) {
+            return IdnLandscapeSliceScan(emptyList(), 0f, emptyList(), h * 0.87f)
+        }
         val x0 = (w * 0.06f).toInt().coerceIn(0, w - 1)
         val x1 = (w * 0.94f).toInt().coerceIn(x0, w - 1)
-        val y0 = (h * 0.76f).toInt().coerceIn(0, h - 1)
-        val y1 = (h * 0.96f).toInt().coerceIn(y0, h - 1)
+        // Scan strictly below the [1 2 3 4 5] [suits] [Auto] pill strip (y=0.75..0.82h),
+        // targeting the lower pure-card core (y>=0.835h) inside the measured card strip.
+        val y0: Int
+        val y1: Int
+        val tapCy: Float
+        if (refY0 >= 0 && refY1 > refY0 + 30 && refY1 < h) {
+            val refH = refY1 - refY0 + 1
+            y0 = maxOf((h * 0.835f).toInt(), refY0 + (refH * 0.48f).toInt()).coerceIn(0, h - 10)
+            y1 = (refY1 - maxOf(2, (refH * 0.06f).toInt())).coerceIn(y0 + 6, h - 1)
+            tapCy = (refY0 + refH * 0.48f).coerceIn(h * 0.78f, h * 0.93f)
+        } else {
+            y0 = (h * 0.840f).toInt().coerceIn(0, h - 10)
+            y1 = (h * 0.960f).toInt().coerceIn(y0 + 6, h - 1)
+            tapCy = (h * 0.870f)
+        }
         val bandH = (y1 - y0 + 1).coerceAtLeast(1)
-        val minColWhite = (bandH * 0.24f).toInt().coerceAtLeast(5)
-        val minSegW = (w * 0.025f).toInt().coerceAtLeast(12)
-        val maxGap = (w * 0.006f).toInt().coerceAtLeast(3)
+        val scanW = x1 - x0 + 1
+        val bandPixels = IntArray(scanW * bandH)
+        bmp.getPixels(bandPixels, 0, scanW, x0, y0, scanW, bandH)
 
-        val colWhite = IntArray(x1 - x0 + 1)
-        for (x in x0..x1) {
-            var c = 0
-            var y = y0
-            while (y <= y1) {
-                val p = bmp.getPixel(x, y)
+        val colActive = BooleanArray(scanW)
+        val minColWhite = (bandH * 0.24f).coerceAtLeast(3f)
+        val minBrightCard = (bandH * 0.48f).coerceAtLeast(6f)
+        for (cx in 0 until scanW) {
+            var wc = 0
+            var bright = 0
+            var ry = 0
+            while (ry < bandH) {
+                val p = bandPixels[ry * scanW + cx]
                 val r = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
                 val mx = maxOf(r, g, b)
                 val mn = minOf(r, g, b)
-                if (r >= 170 && g >= 170 && b >= 170 && (mx - mn) <= 45) c += 1
-                y += 2
+                if (r >= 190 && g >= 190 && b >= 190 && (mx - mn) <= 40) wc += 1
+                if (mx >= 115) bright += 1
+                ry += 2
             }
-            colWhite[x - x0] = c * 2
+            val wcScaled = wc * 2f
+            val brScaled = bright * 2f
+            colActive[cx] = wcScaled >= minColWhite || (wcScaled >= minColWhite * 0.55f && brScaled >= minBrightCard)
         }
 
-        val out = mutableListOf<Pair<Float, Float>>()
+        val minSegW = maxOf(12, if (refPitch > 10f) (refPitch * 0.42f).toInt() else (w * 0.022f).toInt())
+        val maxGap = (w * 0.006f).toInt().coerceAtLeast(3)
+        val runs = mutableListOf<IntRange>()
         var inSeg = false
         var sx = 0
         var gap = 0
-        fun flushSeg(ex: Int) {
-            val sw = ex - sx + 1
-            if (sw < minSegW) return
-            val gx0 = x0 + sx
-            val gx1 = x0 + ex
-            val cy = (y0 + y1) * 0.5f
-            val splitThreshold = (w * 0.072f).toInt().coerceAtLeast(36)
-            if (sw > splitThreshold) {
-                val estCardW = (w * 0.056f).coerceAtLeast(24f)
-                val n = Math.round(sw.toFloat() / estCardW).coerceIn(2, 13)
-                for (k in 0 until n) {
-                    out.add((gx0 + (k + 0.5f) * sw.toFloat() / n.toFloat()) to cy)
-                }
-            } else {
-                out.add(((gx0 + gx1) * 0.5f) to cy)
-            }
-        }
-        for (i in colWhite.indices) {
-            if (colWhite[i] >= minColWhite) {
+        for (i in colActive.indices) {
+            if (colActive[i]) {
                 if (!inSeg) { inSeg = true; sx = i }
                 gap = 0
             } else if (inSeg) {
                 gap += 1
-                if (gap > maxGap) { flushSeg(i - gap); inSeg = false }
+                if (gap > maxGap) {
+                    val ex = i - gap
+                    if (ex - sx + 1 >= minSegW) {
+                        runs.add((x0 + sx)..(x0 + ex))
+                    }
+                    inSeg = false
+                }
             }
         }
-        if (inSeg) flushSeg(colWhite.size - 1)
-        return out
+        if (inSeg) {
+            val ex = colActive.size - 1
+            if (ex - sx + 1 >= minSegW) {
+                runs.add((x0 + sx)..(x0 + ex))
+            }
+        }
+
+        if (runs.isEmpty()) {
+            return IdnLandscapeSliceScan(emptyList(), 0f, emptyList(), tapCy)
+        }
+
+        val totalW = runs.sumOf { it.last - it.first + 1 }.toFloat()
+        val estPitch = if (refPitch > 10f) refPitch else (w * 0.048f).coerceAtLeast(22f)
+        val estFullW = if (refFullW > 10f) refFullW else (w * 0.068f).coerceAtLeast(30f)
+        val singleMaxW = maxOf(estFullW * 1.32f, estPitch * 1.65f)
+
+        if (runs.size == 1 && expectedCountHint >= 2) {
+            val run = runs[0]
+            val rw = (run.last - run.first + 1).toFloat()
+            val predN = if (estPitch < estFullW * 0.94f) {
+                Math.round((rw - estFullW) / estPitch + 1f).coerceIn(2, 13)
+            } else {
+                Math.round(rw / estPitch).coerceIn(2, 13)
+            }
+            if (Math.abs(predN - expectedCountHint) <= 1 && rw >= expectedCountHint * estPitch * 0.62f) {
+                val n = expectedCountHint
+                val stepX = ((rw - estFullW).coerceAtLeast(estPitch * 0.45f * (n - 1))) / (n - 1).toFloat()
+                val pts = ArrayList<Pair<Float, Float>>(n)
+                for (k in 0 until n - 1) {
+                    pts.add((run.first + (k + 0.5f) * stepX) to tapCy)
+                }
+                val lastLeft = run.first + (n - 1) * stepX
+                pts.add(((lastLeft + run.last) * 0.5f) to tapCy)
+                return IdnLandscapeSliceScan(pts, totalW, runs, tapCy)
+            }
+        }
+
+        val out = mutableListOf<Pair<Float, Float>>()
+        for (run in runs) {
+            val rw = (run.last - run.first + 1).toFloat()
+            if (rw <= singleMaxW) {
+                out.add(((run.first + run.last) * 0.5f) to tapCy)
+            } else {
+                val n = if (estPitch < estFullW * 0.94f) {
+                    Math.round((rw - estFullW) / estPitch + 1f).coerceIn(2, 13)
+                } else {
+                    Math.round(rw / estPitch).coerceIn(2, 13)
+                }
+                val stepX = ((rw - estFullW).coerceAtLeast(estPitch * 0.45f * (n - 1))) / (n - 1).toFloat()
+                for (k in 0 until n - 1) {
+                    out.add((run.first + (k + 0.5f) * stepX) to tapCy)
+                }
+                val lastLeft = run.first + (n - 1) * stepX
+                out.add(((lastLeft + run.last) * 0.5f) to tapCy)
+            }
+        }
+        return IdnLandscapeSliceScan(out, totalW, runs, tapCy)
     }
+
+    private fun detectLeftoverIdnLandscapeCardCenters(
+        bmp: Bitmap,
+        refY0: Int = -1,
+        refY1: Int = -1,
+        refPitch: Float = 0f,
+        refFullW: Float = 0f
+    ): List<Pair<Float, Float>> =
+        detectIdnLandscapeStripSlices(bmp, refY0, refY1, refPitch, refFullW).centers
 
     private fun runAutoSusunSequence(
         bottom: List<String>,
@@ -5272,6 +5433,11 @@ class ScreenScanService : Service() {
             var liveStripCount = 0
             var liveBmpW = 1
             var liveBmpH = 1
+            var refStripY0 = -1
+            var refStripY1 = -1
+            var refStripPitch = 0f
+            var refStripFullW = 0f
+            var initSliceActiveW = 0f
             var sawArrangeModal = false
             var lastCheckSlotFilled = false
             var lastCheckKonfReady = false
@@ -5285,19 +5451,17 @@ class ScreenScanService : Service() {
                     if (attempt < 3) Thread.sleep(220L)
                     continue
                 }
-                liveBmpW = liveBmp.width.coerceAtLeast(1)
-                liveBmpH = liveBmp.height.coerceAtLeast(1)
+                val curW = liveBmp.width.coerceAtLeast(1)
+                val curH = liveBmp.height.coerceAtLeast(1)
                 sawArrangeModal = sawArrangeModal || isIdnLandscapeArrangeOpen(liveBmp) || (LocalCardReader.findIdnPortraitDialogHeaderY(liveBmp) != null)
-                liveScreenPts.clear()
-                liveBmpPts.clear()
                 try {
                     lastCheckSlotFilled = isIdnFirstSlotFilled(liveBmp)
                     lastCheckKonfReady = (findIdnKonfirmasiButtonCenter(liveBmp) != null)
                     var whiteHits = 0
                     if (cachedPts.size == 13 && realDisplayW > 0 && realDisplayH > 0) {
                         for ((_, sp) in cachedPts) {
-                            val bx = sp.first * (liveBmpW.toFloat() / realDisplayW.toFloat())
-                            val by = sp.second * (liveBmpH.toFloat() / realDisplayH.toFloat())
+                            val bx = sp.first * (curW.toFloat() / realDisplayW.toFloat())
+                            val by = sp.second * (curH.toFloat() / realDisplayH.toFloat())
                             if (cardWhiteFracNear(liveBmp, bx, by) >= 0.25f) {
                                 whiteHits += 1
                             }
@@ -5311,30 +5475,73 @@ class ScreenScanService : Service() {
                         preferredRotationDeg,
                         allowFallbackRotations = (!rotationLocked || attempt >= 1)
                     )
-                    liveStripCount = liveRes.cards.size
                     if (liveRes.cards.size >= 9) {
                         preferredRotationDeg = usedDeg
                         rotationLocked = true
                     }
-                    for ((code, rect) in liveRes.cardRects) {
-                        liveScreenPts[code] = toScreenTapPoint(
-                            rect.centerX(),
-                            rect.centerY(),
-                            liveRes.bmpW,
-                            liveRes.bmpH
-                        )
-                        liveBmpPts[code] = (rect.exactCenterX() * liveBmpW.toFloat() / max(1, liveRes.bmpW).toFloat()) to
-                            (rect.exactCenterY() * liveBmpH.toFloat() / max(1, liveRes.bmpH).toFloat())
+                    if (liveRes.cards.size > liveStripCount) {
+                        liveStripCount = liveRes.cards.size
+                        liveBmpW = curW
+                        liveBmpH = curH
+                        liveScreenPts.clear()
+                        liveBmpPts.clear()
+                        for ((code, rect) in liveRes.cardRects) {
+                            liveScreenPts[code] = toScreenTapPoint(
+                                rect.centerX(),
+                                rect.centerY(),
+                                liveRes.bmpW,
+                                liveRes.bmpH
+                            )
+                            liveBmpPts[code] = (rect.exactCenterX() * curW.toFloat() / max(1, liveRes.bmpW).toFloat()) to
+                                (rect.exactCenterY() * curH.toFloat() / max(1, liveRes.bmpH).toFloat())
+                        }
+                        if (curW > curH && liveRes.cardRects.isNotEmpty()) {
+                            if (liveRes.stripY0 >= 0 && liveRes.stripY1 > liveRes.stripY0 && liveRes.bmpW == curW && liveRes.bmpH == curH) {
+                                refStripY0 = liveRes.stripY0
+                                refStripY1 = liveRes.stripY1
+                                refStripPitch = liveRes.estPitchPx
+                                refStripFullW = liveRes.estFullCardWPx
+                            } else {
+                                var minRT = Int.MAX_VALUE
+                                var maxRB = Int.MIN_VALUE
+                                val cxs = ArrayList<Float>(liveRes.cardRects.size)
+                                var maxRW = 0f
+                                for (r in liveRes.cardRects.values) {
+                                    val ty = (r.top * curH.toFloat() / max(1, liveRes.bmpH).toFloat()).toInt()
+                                    val by = (r.bottom * curH.toFloat() / max(1, liveRes.bmpH).toFloat()).toInt()
+                                    val rw = r.width() * curW.toFloat() / max(1, liveRes.bmpW).toFloat()
+                                    if (ty < minRT) minRT = ty
+                                    if (by > maxRB) maxRB = by
+                                    if (rw > maxRW) maxRW = rw
+                                    cxs.add(r.exactCenterX() * curW.toFloat() / max(1, liveRes.bmpW).toFloat())
+                                }
+                                cxs.sort()
+                                refStripY0 = minRT
+                                refStripY1 = maxRB
+                                refStripFullW = maxOf(maxRW, (maxRB - minRT) * 0.56f)
+                                refStripPitch = if (cxs.size >= 2) ((cxs.last() - cxs.first()) / (cxs.size - 1)).coerceAtLeast(refStripFullW * 0.52f) else refStripFullW
+                            }
+                            if (curW > curH && liveStripCount >= 10) {
+                                initSliceActiveW = detectIdnLandscapeStripSlices(
+                                    liveBmp,
+                                    refStripY0,
+                                    refStripY1,
+                                    refStripPitch,
+                                    refStripFullW,
+                                    liveStripCount
+                                ).totalActiveW
+                            }
+                        }
                     }
                 } finally {
                     liveBmp.recycle()
                 }
-                if (liveStripCount >= 10) break
-                // If we already have all 13 exact card coords for this exact hand & verified live white cards on the arrange screen, stop waiting early!
+                if (liveStripCount >= 13) break
+                if (liveStripCount >= 10 && attempt >= 1) break
                 if (attempt >= 1 && cachedPts.size == 13 && sawArrangeModal && !lastCheckSlotFilled && (!lastCheckKonfReady || lastCheckCachedWhiteHits >= 8) && lastCheckCachedWhiteHits >= 4) {
                     break
                 }
-                if (attempt < 3) Thread.sleep(200L)
+                if (attempt < 3) Thread.sleep(170L)
             }
 
             val canUseVerifiedCachedPts = (
@@ -5417,8 +5624,8 @@ class ScreenScanService : Service() {
             Thread.sleep(80L)
 
             val isLandscape = realDisplayW > realDisplayH
-            val tapDurMs = if (isLandscape) 125L else 115L
-            val delayMs = susunTapDelayMs.coerceIn(if (isLandscape) 245L else 210L, 600L)
+            val tapDurMs = if (isLandscape) 120L else 115L
+            val delayMs = susunTapDelayMs.coerceIn(if (isLandscape) 240L else 210L, 600L)
             val firstBmpPt = liveBmpPts[tapOrder[0]] ?: cachedPts[tapOrder[0]]?.let { sp ->
                 if (realDisplayW > 0 && realDisplayH > 0) {
                     (sp.first * liveBmpW.toFloat() / realDisplayW.toFloat()) to
@@ -5427,17 +5634,23 @@ class ScreenScanService : Service() {
             }
             val label = if (isSeriPlan) "ANTI-BUST" else "LAWAN"
 
+            // Closed-loop live-measured strip tapper (Landscape): re-measures surviving strip positions after EVERY tap
+            // so re-centered, expanding, or fixed-slot tables stay locked onto exact target cards with zero drift!
             val sortedStripByX = resolvedByCode.entries.sortedBy { it.value.first }
             val remainingStrip = sortedStripByX.map { it.key }.toMutableList()
+            val curScreenPts = HashMap<String, Pair<Float, Float>>(resolvedByCode)
             val minStripX = sortedStripByX.first().value.first
             val maxStripX = sortedStripByX.last().value.first
             val stripSpanX = maxStripX - minStripX
-            val canUseDynamicCenterStrip = isLandscape &&
-                remainingStrip.size == 13 &&
-                stripSpanX >= realDisplayW * 0.48f
+            val pitchScreen = (stripSpanX / 12f).coerceAtLeast(realDisplayW * 0.035f)
             val stripMidX = (minStripX + maxStripX) * 0.5f
-            val stripStepX = stripSpanX / 12f
             val stripMedianY = sortedStripByX.map { it.value.second }.sorted()[sortedStripByX.size / 2]
+            if (isLandscape && refStripPitch <= 10f && liveBmpW > 1) {
+                refStripPitch = pitchScreen * (liveBmpW.toFloat() / max(1, realDisplayW).toFloat())
+                refStripFullW = refStripPitch * 1.38f
+            }
+            var lastActiveW = initSliceActiveW
+            var detectedStripMode = ""
 
             for (idx in tapOrder.indices) {
                 if (roundGeneration.get() != expectedGen || isPausedByUser || !CapsaAutoTapService.isReady()) {
@@ -5445,19 +5658,9 @@ class ScreenScanService : Service() {
                     return false
                 }
                 val code = tapOrder[idx]
-                val (tx, ty) = if (canUseDynamicCenterStrip) {
-                    val pos = remainingStrip.indexOf(code)
-                    val remCount = remainingStrip.size
-                    if (pos >= 0 && remCount > 0) {
-                        val dynX = (stripMidX + (pos - (remCount - 1) * 0.5f) * stripStepX)
-                            .coerceIn(6f, (realDisplayW - 6).toFloat())
-                        dynX to stripMedianY
-                    } else {
-                        resolvedPts[idx]
-                    }
-                } else {
-                    resolvedPts[idx]
-                }
+                val tapPt = if (isLandscape) (curScreenPts[code] ?: resolvedPts[idx]) else resolvedPts[idx]
+                val tx = tapPt.first
+                val ty = tapPt.second
                 val dotColor = when {
                     idx < 5 -> "#FACC15"
                     idx < 10 -> "#38BDF8"
@@ -5466,43 +5669,154 @@ class ScreenScanService : Service() {
                 showTapDot(tx, ty, dotColor)
                 CapsaAutoTapService.tap(tx, ty, durationMs = tapDurMs)
 
-                // First-tap verification gate in BOTH Landscape & Portrait (prevents swallowed 1st tap shifting all 12 cards!)
-                if (idx == 0) {
-                    for (verifyTry in 0..2) {
-                        Thread.sleep(320L)
+                if (isLandscape) {
+                    val expRem = remainingStrip.size - 1
+                    if (expRem <= 0) {
+                        Thread.sleep(280L)
+                        remainingStrip.remove(code)
+                        continue
+                    }
+                    Thread.sleep(if (idx == 0) 290L else delayMs)
+                    var postScan: IdnLandscapeSliceScan? = null
+                    var postW = liveBmpW.coerceAtLeast(1)
+                    var postH = liveBmpH.coerceAtLeast(1)
+                    var konfNow = false
+                    var moved = false
+
+                    val maxVerifyTries = if (idx == 0) 2 else 1
+                    for (vTry in 0..maxVerifyTries) {
                         val vBmp = acquireFrameOrCached(useCacheIfEmpty = false) ?: break
-                        val slotFilled = isIdnFirstSlotFilled(vBmp)
-                        val konfVisible = findIdnKonfirmasiButtonCenter(vBmp) != null
-                        val stillWhite = if (!isLandscape && firstBmpPt != null) {
-                            cardWhiteFracNear(
-                                vBmp,
-                                firstBmpPt.first * (vBmp.width.toFloat() / liveBmpW.toFloat()),
-                                firstBmpPt.second * (vBmp.height.toFloat() / liveBmpH.toFloat())
-                            )
-                        } else 1f
+                        postW = vBmp.width.coerceAtLeast(1)
+                        postH = vBmp.height.coerceAtLeast(1)
+                        val slotFilled = (idx == 0 && isIdnFirstSlotFilled(vBmp))
+                        konfNow = findIdnKonfirmasiButtonCenter(vBmp) != null
+                        val scan = detectIdnLandscapeStripSlices(vBmp, refStripY0, refStripY1, refStripPitch, refStripFullW, expRem)
                         vBmp.recycle()
-                        if (slotFilled || konfVisible || (!isLandscape && stillWhite < 0.35f)) break
-                        if (verifyTry < 2 && roundGeneration.get() == expectedGen && !isPausedByUser && CapsaAutoTapService.isReady()) {
+                        postScan = scan
+                        val countDropped = scan.centers.size <= expRem
+                        val widthDropped = lastActiveW > 0f && (lastActiveW - scan.totalActiveW) >= maxOf(refStripPitch * 0.38f, postW * 0.016f)
+                        moved = countDropped || widthDropped || slotFilled || konfNow
+                        if (moved) break
+                        if (vTry < maxVerifyTries && roundGeneration.get() == expectedGen && !isPausedByUser && CapsaAutoTapService.isReady()) {
+                            // First verify that animation didn't just finish late; only re-tap if card STILL hasn't moved
+                            Thread.sleep(110L)
+                            val chkLate = acquireFrameOrCached(useCacheIfEmpty = false)
+                            if (chkLate != null) {
+                                val lateSlot = (idx == 0 && isIdnFirstSlotFilled(chkLate))
+                                val lateKonf = findIdnKonfirmasiButtonCenter(chkLate) != null
+                                val lateScan = detectIdnLandscapeStripSlices(chkLate, refStripY0, refStripY1, refStripPitch, refStripFullW, expRem)
+                                postW = chkLate.width.coerceAtLeast(1)
+                                postH = chkLate.height.coerceAtLeast(1)
+                                chkLate.recycle()
+                                postScan = lateScan
+                                if (lateScan.centers.size <= expRem || (lastActiveW > 0f && (lastActiveW - lateScan.totalActiveW) >= maxOf(refStripPitch * 0.38f, postW * 0.016f)) || lateSlot || lateKonf) {
+                                    moved = true
+                                    break
+                                }
+                            }
+                            showTapDot(tx, ty, "#FB7185")
                             CapsaAutoTapService.tap(tx, ty, durationMs = tapDurMs)
+                            Thread.sleep(240L)
                         }
                     }
-                } else if (idx < tapOrder.size - 1) {
-                    Thread.sleep(delayMs)
+
+                    remainingStrip.remove(code)
+                    val scanFinal = postScan
+                    if (scanFinal != null && scanFinal.totalActiveW > 0f) {
+                        lastActiveW = scanFinal.totalActiveW
+                    }
+                    if (scanFinal != null && scanFinal.centers.isNotEmpty() && remainingStrip.isNotEmpty()) {
+                        val newPtsScreen = scanFinal.centers.map {
+                            toScreenTapPoint(it.first.roundToInt(), it.second.roundToInt(), postW, postH)
+                        }
+                        if (detectedStripMode.isEmpty() && newPtsScreen.size == remainingStrip.size && remainingStrip.size >= 3) {
+                            val maxGap = (0 until newPtsScreen.size - 1).maxOfOrNull { newPtsScreen[it + 1].first - newPtsScreen[it].first } ?: 0f
+                            val sameCount = remainingStrip.indices.count { k ->
+                                val prevPt = curScreenPts[remainingStrip[k]]
+                                prevPt != null && Math.abs(prevPt.first - newPtsScreen[k].first) <= pitchScreen * 0.30f
+                            }
+                            detectedStripMode = if (maxGap <= pitchScreen * 1.48f && sameCount.toFloat() / remainingStrip.size < 0.72f) "recenter" else "fixed"
+                        }
+                        val inRange = newPtsScreen.first().first >= minStripX - pitchScreen * 2.2f &&
+                            newPtsScreen.last().first <= maxStripX + pitchScreen * 2.2f
+                        if (newPtsScreen.size == remainingStrip.size && inRange) {
+                            for (k in remainingStrip.indices) {
+                                curScreenPts[remainingStrip[k]] = newPtsScreen[k]
+                            }
+                        } else if (detectedStripMode == "fixed") {
+                            for (remCode in remainingStrip) {
+                                val prevPt = curScreenPts[remCode] ?: continue
+                                val bestPt = newPtsScreen.minByOrNull { Math.abs(it.first - prevPt.first) }
+                                if (bestPt != null && Math.abs(bestPt.first - prevPt.first) <= pitchScreen * 0.45f) {
+                                    curScreenPts[remCode] = bestPt
+                                }
+                            }
+                        } else if (remainingStrip.size >= 2) {
+                            val liveMidX = if (inRange) (newPtsScreen.first().first + newPtsScreen.last().first) * 0.5f else stripMidX
+                            val liveStep = if (newPtsScreen.size >= 2 && inRange) {
+                                ((newPtsScreen.last().first - newPtsScreen.first().first) / (remainingStrip.size - 1).toFloat())
+                                    .coerceIn(pitchScreen * 0.65f, pitchScreen * 1.45f)
+                            } else {
+                                pitchScreen
+                            }
+                            val liveY = newPtsScreen[0].second
+                            for (k in remainingStrip.indices) {
+                                val projX = (liveMidX + (k - (remainingStrip.size - 1) * 0.5f) * liveStep)
+                                    .coerceIn(6f, (realDisplayW - 6).toFloat())
+                                curScreenPts[remainingStrip[k]] = projX to liveY
+                            }
+                        } else if (newPtsScreen.size == 1 && remainingStrip.size == 1 && inRange) {
+                            curScreenPts[remainingStrip[0]] = newPtsScreen[0]
+                        }
+                    } else if (remainingStrip.isNotEmpty() && detectedStripMode != "fixed") {
+                        for (k in remainingStrip.indices) {
+                            val projX = (stripMidX + (k - (remainingStrip.size - 1) * 0.5f) * pitchScreen)
+                                .coerceIn(6f, (realDisplayW - 6).toFloat())
+                            curScreenPts[remainingStrip[k]] = projX to stripMedianY
+                        }
+                    }
+                } else {
+                    if (idx == 0) {
+                        for (verifyTry in 0..2) {
+                            Thread.sleep(320L)
+                            val vBmp = acquireFrameOrCached(useCacheIfEmpty = false) ?: break
+                            val slotFilled = isIdnFirstSlotFilled(vBmp)
+                            val konfVisible = findIdnKonfirmasiButtonCenter(vBmp) != null
+                            val stillWhite = if (firstBmpPt != null) {
+                                cardWhiteFracNear(
+                                    vBmp,
+                                    firstBmpPt.first * (vBmp.width.toFloat() / liveBmpW.toFloat()),
+                                    firstBmpPt.second * (vBmp.height.toFloat() / liveBmpH.toFloat())
+                                )
+                            } else 1f
+                            vBmp.recycle()
+                            if (slotFilled || konfVisible || stillWhite < 0.35f) break
+                            if (verifyTry < 2 && roundGeneration.get() == expectedGen && !isPausedByUser && CapsaAutoTapService.isReady()) {
+                                CapsaAutoTapService.tap(tx, ty, durationMs = tapDurMs)
+                            }
+                        }
+                    } else if (idx < tapOrder.size - 1) {
+                        Thread.sleep(delayMs)
+                    }
+                    remainingStrip.remove(code)
                 }
-                remainingStrip.remove(code)
             }
 
             // Dual Landscape + Portrait leftover-card recovery (up to 6 passes): catches stuck cards until Konfirmasi lights up GREEN!
             var konfReady = false
             run {
                 for (recPass in 0..5) {
-                    Thread.sleep(if (recPass == 0) 460L else 420L)
+                    Thread.sleep(if (recPass == 0) 440L else 400L)
                     if (roundGeneration.get() != expectedGen || isPausedByUser || !CapsaAutoTapService.isReady()) break
                     val recBmp = acquireFrameOrCached(useCacheIfEmpty = false) ?: continue
                     val recW = recBmp.width.coerceAtLeast(1)
                     val recH = recBmp.height.coerceAtLeast(1)
                     val kCenter = findIdnKonfirmasiButtonCenter(recBmp)
-                    val leftovers = if (recW > recH) detectLeftoverIdnLandscapeCardCenters(recBmp) else detectLeftoverIdnPortraitCardCenters(recBmp)
+                    val leftovers = if (recW > recH) {
+                        detectLeftoverIdnLandscapeCardCenters(recBmp, refStripY0, refStripY1, refStripPitch, refStripFullW)
+                    } else {
+                        detectLeftoverIdnPortraitCardCenters(recBmp)
+                    }
                     recBmp.recycle()
                     if (kCenter != null && leftovers.isEmpty()) {
                         konfReady = true
@@ -5529,7 +5843,7 @@ class ScreenScanService : Service() {
             autoSusunFailCount = 0
             lastAutoSusunFailAt = 0L
 
-            // BOTH ANTI-BUST and LAWAN modes (IDN P+L v1.2): hold active GREEN Konfirmasi until IDNPoker 45s stopwatch reaches the custom target configured on HP Induk!
+            // BOTH ANTI-BUST and LAWAN modes (IDN P+L v2.0): hold active GREEN Konfirmasi until IDNPoker 45s stopwatch reaches the custom target configured on HP Induk!
             // Re-reads targetKonfSecP1/P2/P3 live every tick so changing seconds on HP Induk takes effect immediately.
             val expectedTableMode = if (isSeriPlan) "seri" else "lawan"
             fun currentTargetSec(): Int = when (slot.lowercase()) {
@@ -5652,11 +5966,11 @@ class ScreenScanService : Service() {
                 val fw = chkBmp.width.coerceAtLeast(1)
                 val fh = chkBmp.height.coerceAtLeast(1)
                 val kc = findIdnKonfirmasiButtonCenter(chkBmp)
-                val leftovers = if (isLandscape) detectLeftoverIdnLandscapeCardCenters(chkBmp) else emptyList()
+                val leftovers = if (fw > fh) detectLeftoverIdnLandscapeCardCenters(chkBmp, refStripY0, refStripY1, refStripPitch, refStripFullW) else emptyList()
                 chkBmp.recycle()
                 if (kc != null && leftovers.isEmpty()) toScreenTapPoint(kc.first.toInt(), kc.second.toInt(), fw, fh) else null
             } else if (lastSeenKonf) {
-                if (isLandscape) (realDisplayW * 0.423f) to (realDisplayH * 0.090f) else (realDisplayW * 0.343f) to (realDisplayH * 0.300f)
+                if (isLandscape) (realDisplayW * 0.480f) to (realDisplayH * 0.090f) else (realDisplayW * 0.343f) to (realDisplayH * 0.300f)
             } else null
 
             if (finalKonf != null) {
@@ -5696,6 +6010,8 @@ class ScreenScanService : Service() {
             vd.setSurface(newReader.surface)
             vd.resize(capWidth, capHeight, dpi)
             oldReader?.close()
+            cachedScreenBmp?.recycle()
+            cachedScreenBmp = null
             prevThumb = null
             preferredRotationDeg = 0
             rotationLocked = false
